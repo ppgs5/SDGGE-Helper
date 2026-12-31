@@ -5,6 +5,7 @@ importScripts('vendor/sql-wasm.js', 'engine.js', 'app.js');
 
 let ready = null;
 let _dbBytes = null;
+let _patchSql = '';
 let _SQL = null;
 function initDB() {
   if (ready) return ready;
@@ -16,6 +17,7 @@ function initDB() {
     if (!bytes) { const buf = await (await fetch('data/ggen.db')).arrayBuffer(); bytes = new Uint8Array(buf); }
     const t2 = performance.now();
     db = new _SQL.Database(bytes);
+    if (typeof runSqlBatched === 'function' && _patchSql) { try { runSqlBatched(_patchSql); } catch (e) { try { self.postMessage({ type: 'dbErr', err: String(e) }); } catch (x) {} } }
     const t3 = performance.now();
     self.__dbTiming = { sqljs: Math.round(t1 - t0), fetch: Math.round(t2 - t1), open: Math.round(t3 - t2) };
     return true;
@@ -25,7 +27,7 @@ function initDB() {
 
 self.onmessage = async (ev) => {
   const msg = ev.data || {};
-  if (msg.type === 'db') { try { _dbBytes = msg.bytes instanceof Uint8Array ? msg.bytes : new Uint8Array(msg.bytes); } catch (e) {} return; }
+  if (msg.type === 'db') { try { _dbBytes = msg.bytes instanceof Uint8Array ? msg.bytes : new Uint8Array(msg.bytes); _patchSql = msg.sql || ''; } catch (e) {} return; }
   if (msg.type === 'warm') {
     try {
       await initDB();
@@ -52,7 +54,10 @@ self.onmessage = async (ev) => {
       const { cfg, opts } = teamRankArgs(msg.t, msg.f);
       opts.unitSlice = msg.slice;
       const G = buildRanking(msg.f, cfg, opts);
-      self.postMessage({ type: 'rankDone', token: msg.token, main: G.main || [], sup: G.sup || [], def: G.def || [] });
+      let dbSig = null;
+      try { dbSig = { at: (q1("SELECT value v FROM meta WHERE key='built_at'") || {}).v || '', n: (q1('SELECT COUNT(*) c FROM units') || {}).c || 0 }; } catch (e) {}
+      self.postMessage({ type: 'rankDone', token: msg.token, main: G.main || [], sup: G.sup || [], def: G.def || [], dbSig,
+        cfgSig: { star: opts.star, range: JSON.stringify(cfg.range), inRange: JSON.stringify(msg.t && msg.t.range) } });
     } catch (e) {
       self.postMessage({ type: 'rankErr', token: msg.token, err: String((e && e.stack) || e) });
     }

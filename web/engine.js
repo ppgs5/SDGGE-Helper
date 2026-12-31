@@ -83,7 +83,10 @@ const Engine = (() => {
     const adj = targetDefAdjust(wtraits, lv);
     const def = (tUnitDef + adj.flat) * (1 + adj.pct / 100);
     const pb = (o.noPowerBoost ? 0 : powerBoostPct(wtraits, lv));
-    const power = Math.floor(weaponPower(w, lv) * (1 + (pb + (o.powerAdd || 0)) / 100));   // o.powerAdd: 武器效果「远距离时POWER提升」按最大档计入
+    /* o.powerAdd: 从效果文本解析的「POWER越为提升(最高X%)」; 若同一效果已作为 POWER 特质(pb>0)计入, 则不再叠加(曾重复计算: 8,280→11,592 而非 9,936) */
+    const _add = (pb > 0 ? 0 : (o.powerAdd || 0));
+    const _pbAll = pb + _add;
+    const power = Math.floor(weaponPower(w, lv) * (1 + _pbAll / 100));
     const vg = VIGOR[o.vigor || 'default'];
     const cdmg = o.crit ? critDmgPct(wtraits, lv) + (o.critDmgAdd || 0) : 0;   // 武器/机体/驾驶员39: 暴击时增伤区加算
     const ee = (o.ee || 0) + vg.rate + cdmg - (o.defReduce || 0);   // 增伤区（含气势/暴击伤害; 承伤减免与增伤同池相减）
@@ -93,7 +96,7 @@ const Engine = (() => {
       tUnitDef: def, tCharDef,
       ee, critCorr: crit, defensive: o.defensive ?? 1, terrain: o.terrain ?? 100,
     });
-    return { ...r, defUsed: Math.round(def), effPower: power, powerPct: pb, critDmg: cdmg };
+    return { ...r, defUsed: Math.round(def), effPower: power, powerPct: _pbAll, critDmg: cdmg };
   }
 
   return { damage, weaponPower, powerBoostPct, critDmgPct, targetDefAdjust, damageWithWeapon, VIGOR };
