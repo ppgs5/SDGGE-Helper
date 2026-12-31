@@ -99,6 +99,18 @@ try:
         assert pg.evaluate("() => state.calc.mapOnly") is True
         assert 'MAP 伤害' in pg.evaluate("() => document.body.innerText")
 
+        # 当前靶列高亮 + 当前驾驶员名次: 避免把 10k 列当成 TOP10 的 20k 列
+        pg.evaluate("() => { state.calc.unitId=1420000850; state.calc.charId=1420000102; state.calc.mapOnly=false; state.calc.tDef=20000; state.calc.skills=true; state.calc.ca=true; state.calc.mp=true; state.calc.first=false; state.team.tDef=20000; setTab('calc'); }")
+        pg.wait_for_timeout(2200)
+        hdr = pg.evaluate("() => [...document.querySelectorAll('table.ctable tr:first-child th')].map(th=>th.innerText.replace(/\\s+/g,' ').trim())")
+        assert any('中防 20k' in h and '当前' in h for h in hdr), hdr
+        cur = pg.evaluate("() => ([...document.querySelectorAll('div.subnote')].map(x=>x.innerText).find(t=>t.includes('当前驾驶员'))||'')")
+        assert '当前驾驶员：贝利·杰纳姆' in cur and '靶 20k' in cur, cur
+        ui = pg.evaluate("() => { const r=state._prRows.find(x=>x.id===1420000102); if(!r) return null; const tr=document.querySelector('tr[data-wid=\"'+r.weapon.id+'\"]'); if(!tr) return null; const cells=[...tr.querySelectorAll('td.v')]; return {dmg:r.dmg, hot:cells.map(c=>c.className), cells:cells.map(c=>c.innerText), cur:([...document.querySelectorAll('div.subnote')].map(x=>x.innerText).find(t=>t.includes('当前驾驶员'))||'')}; }")
+        assert ui and 'hot' in ui['hot'][1], ui
+        assert ui['cells'][1] == f"{ui['dmg']:,}", ui
+        assert f"伤害 {ui['dmg']:,}" in ui['cur'], ui
+
         # 启动后不锁死: 静置 4s 仍能立即响应; 组队页返回占位后仍可切页
         pg2 = b.new_page(viewport={'width': 420, 'height': 900}); pg2.set_default_timeout(120000)
         pg2.on('pageerror', lambda e: errors.append(str(e)))

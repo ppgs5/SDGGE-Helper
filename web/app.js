@@ -3379,7 +3379,8 @@ function pageCalc(v) {
   const tCdefForW = (v, w) => (w && w.type === 3 && _tgU) ? (_tgCdefMap1 || v) : tCdefFor(v);
   const tDef = c.tDef ?? 10000;                       // 靶防御（可输入/低中高快捷）
   const cols = TIERS.slice();
-  if (!cols.some(([, vv]) => vv === tDef)) cols.push([`当前 ${Math.round(tDef / 1000)}k`, tDef]);
+  if (!cols.some(([, vv]) => vv === tDef)) cols.push([`靶 ${Math.round(tDef / 1000)}k`, tDef]);
+  const selIdx = Math.max(0, cols.findIndex(([, vv]) => vv === tDef));   // 高亮列必须对应「当前靶」，不能取三列里的最大值
   const tier0 = 10000;
   const ws = u ? weaponsForUnit(u, ' ORDER BY power DESC').map(w => sspOn ? sspAdjW(w, u) : w).filter(w => !w.is_ssp || sspOn) : [];   // SSP武器只在SSP开关打开时参与计算; 改装核心强化随SSP生效
   /* 首动标记: 值增幅按「本机体+驾驶员」实际武器的属性判定(换机体/换武器首动技会变) */
@@ -3496,6 +3497,8 @@ function pageCalc(v) {
     if (du) { const un2 = q1('SELECT name FROM units WHERE id=?', [du]); const cn2 = dc ? q1('SELECT name FROM characters WHERE id=?', [dc]) : null;
       return '目标 ' + ((un2 && un2.name) || ('#' + du)) + (cn2 ? ' + ' + cn2.name : '') + '（防' + fmt(tDef) + '）'; }
     return '靶 ' + (tDef >= 1000 ? Math.round(tDef / 1000) + 'k' : fmt(tDef)); })();
+  const curPilotIdx = (ch && pilotRows.length) ? pilotRows.findIndex(r => r.id === ch.id) : -1;
+  const maxSelDmg = rows.length ? Math.max(...rows.map(r => (r.dmgs && r.dmgs[selIdx]) || 0)) : 0;
   v.innerHTML = `
     <div class="card" style="padding:9px 12px; display:flex; gap:9px; align-items:center; cursor:pointer" id="picku">
       ${u ? avTagR(u.icon, u.role, u.rarity, '', '', false, isLimited('unit', u.id)) : '<span style="width:38px;height:38px;border-radius:8px;background:#0c1424;display:inline-block"></span>'}
@@ -3589,17 +3592,19 @@ function pageCalc(v) {
     <div class="card" style="padding:6px 10px">
       ${_tgU ? `<div class="subnote" style="text-align:left;margin-bottom:4px;color:#9fe8c0">已选目标机体：按该机体实际防御 ${fmt(_tgDef1)} / 守备 ${fmt(_tgCdef1 || 0)} 计算（各靶防御列同值），减伤 ${Math.round(_tgReduce)}%</div>` : ''}
             ${hiddenN ? `<div class="subnote" style="text-align:left;margin-bottom:4px">已隐藏 ${hiddenN} 把「战意/MP 条件」限定武器（当前：${vigor.label}${autoMP != null ? ' · MP' + autoMP : ''}）</div>` : ''}
-      <table class="ctable"><tr><th style="text-align:left">武器 / 射程</th>${cols.map(([l]) => `<th>${l}</th>`).join('')}</tr>
+      <table class="ctable"><tr><th style="text-align:left">武器 / 射程</th>${cols.map(([l], i) => `<th style="${i === selIdx ? 'color:#9fe8c0;font-weight:700' : ''}">${l}${i === selIdx ? ' <span style="color:#9fe8c0">当前</span>' : ''}</th>`).join('')}</tr>
       ${rows.map(({ w, dmgs, ci, fa }) => {
         const best = Math.max(...dmgs);
         const wnot = enemyCondNotes(null, null, { condAll: c.ca, enemyMeta: em }, sspOn, w).labels.join('/');
-        return `<tr class="${dmgs[1] === best ? 'best' : ''}" data-wid="${w.id}" style="cursor:pointer"><td class="l">${esc(w.name)}${AATTR[w.weapon_attr] ? ' <span class="wattr a' + (w.weapon_attr || 0) + '">' + AATTR[w.weapon_attr] + '</span>' : ''}${fa ? ' <span style="color:#7df0a8;font-size:9.5px;font-weight:400">' + esc(faShort(fa)) + '</span>' : ''} <span style="color:var(--dim);font-size:10px">${w.range_min}-${w.range_max}${w.type === 3 ? '·MAP' : ''}</span>${mapAfterMove(w) ? MAPM_TAG : ''}${(ci.guar || ci.rate >= 100) ? ' <span style="color:#7df0a8;font-weight:700;font-size:10px">必暴</span>' : ((c.critSkill && ci.hasSkillCrit) ? ' <span style="color:#7df0a8;font-weight:700;font-size:10px">暴击技</span>' : '')}${wnot ? ' <span style="color:#f5c451;font-size:10px">条件:' + esc(wnot) + '</span>' : ''}</td>
-        ${dmgs.map(d => `<td class="v ${d === best ? 'hot' : ''}">${fmt(d)}</td>`).join('')}</tr>`; }).join('') || `<tr><td class="l" colspan="4" style="color:var(--dim)">${(u && c.mapOnly && !hasMapW) ? '当前机体无 MAP 武器（关闭「MAP计算」可查看常规/EX武器）' : '请选择机体与驾驶员'}</td></tr>`}
+        return `<tr class="${dmgs[selIdx] === maxSelDmg ? 'best' : ''}" data-wid="${w.id}" style="cursor:pointer"><td class="l">${esc(w.name)}${AATTR[w.weapon_attr] ? ' <span class="wattr a' + (w.weapon_attr || 0) + '">' + AATTR[w.weapon_attr] + '</span>' : ''}${fa ? ' <span style="color:#7df0a8;font-size:9.5px;font-weight:400">' + esc(faShort(fa)) + '</span>' : ''} <span style="color:var(--dim);font-size:10px">${w.range_min}-${w.range_max}${w.type === 3 ? '·MAP' : ''}</span>${mapAfterMove(w) ? MAPM_TAG : ''}${(ci.guar || ci.rate >= 100) ? ' <span style="color:#7df0a8;font-weight:700;font-size:10px">必暴</span>' : ((c.critSkill && ci.hasSkillCrit) ? ' <span style="color:#7df0a8;font-weight:700;font-size:10px">暴击技</span>' : '')}${wnot ? ' <span style="color:#f5c451;font-size:10px">条件:' + esc(wnot) + '</span>' : ''}</td>
+        ${dmgs.map((d, i) => `<td class="v ${i === selIdx ? 'hot' : ''}">${fmt(d)}</td>`).join('')}</tr>`; }).join('') || `<tr><td class="l" colspan="4" style="color:var(--dim)">${(u && c.mapOnly && !hasMapW) ? '当前机体无 MAP 武器（关闭「MAP计算」可查看常规/EX武器）' : '请选择机体与驾驶员'}</td></tr>`}
       </table>
+      <div class="subnote" style="text-align:left;margin-top:4px">高亮列 = 当前靶防御 ${fmt(tDef)}；下方驾驶员 TOP10 按同一靶防御排序。</div>
       ${(c.mapOnly && rows.length && rows[0].w.type === 3) ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--line)">${mapShapeHtml(rows[0].w, u)}</div>` : ''}
     </div>
     <div class="chips"><span class="chip" id="recon" title="对比「计算页」与「组队页」对同一机体的伤害口径">对账</span></div>
     ${pilotRows.length ? `<div class="card"><h4>${c.mapOnly ? 'MAP 伤害 · ' : ''}驾驶员伤害 TOP${Math.min(10, pilotRows.length)} · ${esc(u.name)}（${c.vigor === 'default' ? '默认战意·按MP' : (c.vigor === 'skill_mp' ? '技能气势·有MP技超一击' : Engine.VIGOR[c.vigor].label)} · ${tgtLabel}${c.crit ? ' · 暴击开' : ''}${c.critSkill ? ' · 暴击技必暴' : ''}${isSDUnit ? ' · SD专属' : ''}）</h4>
+      ${ch ? `<div class="subnote" style="text-align:left">当前驾驶员：${esc(ch.name)} · ${tgtLabel} 伤害 ${curPilotIdx >= 0 ? fmt(pilotRows[curPilotIdx].dmg) + '（第 ' + (curPilotIdx + 1) + ' 名）' : '未进入当前筛选'}</div>` : ''}
       ${pilotRows.slice(0, 10).map((r, i) => `<div class="trow" data-pid="${r.id}"><span class="rk ${i < 3 ? 'g' : ''}">${i + 1}</span>${avDrv(r.icon, r.role, r.rarity)}
         <div class="nm">${esc(r.name)} ${rarTag(r.rarity)} ${ch && ch.id === r.id ? '<span style="color:#7df0a8;font-size:10px">当前</span>' : ''}<small>${STATNAME[r.stat]} ${r.cAtk}${r.pstat ? ' 含被动+' + r.pstat + '%' : ''}${r.fa && r.fa.k === 'stat' ? '·首动+' + r.fa.v + '%' : ''}${r.patk ? ' 攻击+' + r.patk + '%' : ''} · <span style="color:#f5c451">${Engine.VIGOR[r.vigor].label}${isAutoVigor(c.vigor) ? '(' + (r.mp || 0) + ')' : ''}</span> · ${esc(r.weapon.name)}${r.forceCrit ? ' <span style="color:#7df0a8;font-weight:700">必暴</span>' : (r.skillCrit ? ' <span style="color:#7df0a8;font-weight:700">暴击技' + (r.critRate ? ' ' + r.critRate + '%' : '') + '</span>' : '')}${r.notice ? ' · <span style="color:#f5c451">条件:' + esc(r.notice) + '</span>' : ''}${supCountsBadge(r.sup)}</small></div>
         <span style="text-align:right;white-space:nowrap">${r.fa ? `<div style="font-size:9px;color:#7df0a8;font-weight:400;white-space:nowrap">${esc(faShort(r.fa))}</div>` : ''}<span class="val g">${fmt(r.dmg)}</span><div style="margin-top:2px;display:flex;gap:6px;justify-content:flex-end"><span class="fbtn" data-csel="${r.id}" style="padding:2px 10px;font-size:10.5px">选择</span><span class="fbtn" data-cdet="${r.id}" style="padding:2px 10px;font-size:10.5px">详情</span></div></span></div>`).join('')}
