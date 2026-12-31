@@ -53,11 +53,19 @@ def main():
             '**免责声明**: 本工具为第三方非官方作品，与 Bandai Namco（万代）无任何关联；'
             '使用存在账号风控与设备安全风险，使用者风险自担；仅供数据查询与伤害计算的学习交流。')
         rels = sh(f'gh release list --repo {GH_REPO} --limit 100')
+        # notes 里含反引号/换行, 不能直接拼进 shell 命令(会被当命令替换, SHA 会丢失)
+        notes_path = f'/tmp/gh_release_notes_{tag}.md'
+        with open(notes_path, 'w', encoding='utf-8') as nf:
+            nf.write(notes)
         if tag in rels:
             sh(f'gh release upload {tag} "{tmp}" --repo {GH_REPO} --clobber')
-            sh(f'gh release edit {tag} --repo {GH_REPO} --notes "{notes}"')
+            sh(f'gh release edit {tag} --repo {GH_REPO} --notes-file "{notes_path}"')
         else:
-            sh(f'gh release create {tag} "{tmp}" --repo {GH_REPO} --title "SD高达永恒助手 {tag}" --notes "{notes}"')
+            sh(f'gh release create {tag} "{tmp}" --repo {GH_REPO} --title "SD高达永恒助手 {tag}" --notes-file "{notes_path}"')
+        try:
+            os.unlink(notes_path)
+        except OSError:
+            pass
         print(f'Release {tag} 已上传 ({size/1e6:.1f} MB, asset={asset})')
     av = {'version': ver, 'size': size, 'sha256': sha, 'apk_url': url, 'apk_mirror': mirror,
           'apk_urls': [url, mirror, 'https://ghproxy.net/' + url, 'https://gh.llkk.cc/' + url],   # 多线路备选(免VPN镜像已实测)
