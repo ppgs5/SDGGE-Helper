@@ -184,7 +184,7 @@ function dedupeUnits(list) { return list.map(effUnit); }   // 三段独立, 不�
 /* 有效射程: 武器基础射程 + trait72(自动/驾驶员被动)加成; MAP武器不吃 */
 
 let _rgVigor = 'default';   // 当前口径气势(渲染时写入)
-const RG_TENSION_RANK = { '': 0, 'default': 0, 'mid': 0, 'high': 1, 'max': 2, 'supercharged': 3 };
+const RG_TENSION_RANK = { '': 0, 'default': 0, 'skill_mp': 0, 'mid': 0, 'high': 1, 'max': 2, 'supercharged': 3 };
 function rgCondOk(desc, name, tr, ignoreTension, vigorOverride) {
   const d = String(desc || '') + String(name || '');
   if (d.indexOf('支援时') >= 0 && state.supAct === false) return false;      // 支攻开关关闭: 支援时被动不生效
@@ -650,7 +650,7 @@ function unitAbilitiesOf(uid, sspOn) {
 
 /* ------------ 机体被动能力（type7=攻击力提升%）------------ */
 const TENSION_RANK = { High: 1, SuperHigh: 2, Supercharged: 3 };
-const VIGOR_RANK = { default: 0, mid: 0, high: 1, max: 2, supercharged: 3 };
+const VIGOR_RANK = { default: 0, skill_mp: 0, mid: 0, high: 1, max: 2, supercharged: 3 };
 let _unitPsv = null, _unitPsvEnemy = null, _unitPsvS = null, _unitPsvEnemyS = null;
 function unitPassives(sspOn) {
   if (_unitPsv) return (sspOn && _unitPsvS) ? _unitPsvS : _unitPsv;
@@ -762,7 +762,24 @@ function unitPassiveMobPct(unitId, vigorKey, condAll, sspOn) {
   const meta = metaOf(unitId);
   let pct = 0;
   for (const p of (unitMobPassives(sspOn)[unitId] || [])) if (condOk(p, meta, { condAll, vigor: vigorKey })) pct += stackEff(p, { condAll });
+  if (unitId && state.uSk !== false) pct += unitSkillSum(unitId, null, meta, 7);   // 单位技能「机动力提升」(V2AB/F91/再生/迪杰/命运Ⅱ等)
   return pct;
+}
+/* 机体专属被动「觉醒值未满N时提升至N」(trait_type=103, 如 Ex-S高达(EX) 觉醒保底900) */
+let _unitAwkFloor = null;
+function unitAwakenFloor(unitId) {
+  if (!unitId) return 0;
+  if (!_unitAwkFloor) {
+    _unitAwkFloor = {};
+    for (const r of q('SELECT unit_id, traits_json FROM unit_abilities')) {
+      let trs = []; try { trs = JSON.parse(r.traits_json || '[]'); } catch (e) { continue; }
+      for (const t of trs) {
+        const tr = (t || {}).trait || {};
+        if (tr.trait_type === 103 && tr.trait_value > 0) _unitAwkFloor[r.unit_id] = Math.max(_unitAwkFloor[r.unit_id] || 0, tr.trait_value);
+      }
+    }
+  }
+  return _unitAwkFloor[unitId] || 0;
 }
 /* 敌方条件被动 (与 unitPassives 同口径的 SSP 视图) */
 function unitPassivesEnemy(sspOn) { unitPassives(sspOn); return (sspOn && _unitPsvEnemyS) ? _unitPsvEnemyS : _unitPsvEnemy; }
@@ -796,7 +813,7 @@ function unitPassiveAtkPct(unitId, vigorKey, condAll, enemyMeta, sspOn, first) {
 const UNIT_GATE_BUG_CHARS = new Set([1330000103]);
 /* 能力 trait_type: 7=攻击力提升%(计入机体攻击) 17=损伤提升% 21=射击值% 23=格斗值% 29=觉醒值%
    技能 trait_type:  8=损伤提升%  9=射击值% 10=格斗值% 11=觉醒值% */
-const ABIL_KIND = { 7: 'atk', 17: 'dmg', 21: 'ranged', 23: 'melee', 29: 'awaken', 11: 'mob' };
+const ABIL_KIND = { 7: 'atk', 17: 'dmg', 21: 'ranged', 23: 'melee', 29: 'awaken', 11: 'mob', 78: 'power' };
 /* 出击场地适性: 3=○正常 / 2=△移动力减半 / 1=×不能出击 (soshage原始terrain字段) */
 const terrOf = (u, k) => (k === 'space' ? u.terrain_space : k === 'atm' ? u.terrain_atm : k === 'ground' ? u.terrain_ground : k === 'surface' ? u.terrain_surface : k === 'water' ? u.terrain_water : 0) || 0;
 /* 带盾(盾牌防御 feature)机体 id 集 — 组队 防御型TOP/进攻盾TOP 的盾标识与「防御盾筛选」 */
@@ -964,7 +981,7 @@ function supCountsBadge(s) {
 }
 /* opts: {passive, skills, condAll} → {dmg, melee, ranged, awaken} */
 function charBonus(charId, vigorKey, opts, meta) {
-  const out = { dmg: 0, melee: 0, ranged: 0, awaken: 0, atk: 0, mob: 0 };
+  const out = { dmg: 0, melee: 0, ranged: 0, awaken: 0, atk: 0, mob: 0, power: 0 };
   const spOn = opts.pSpU !== false;
   if (opts.passive) for (const p of charPsvOf(charId, spOn, false)) {
     if (condOk(p, meta, { condAll: opts.condAll, vigor: vigorKey, first: !!opts.first })) out[p.kind] += stackEff(p, opts);
@@ -981,6 +998,7 @@ function charBonus(charId, vigorKey, opts, meta) {
     const tt = g.trait_type, v = g.trait_value || 0;
     if (tt === 17 || tt === 8) out.dmg += v;
     else if (tt === 7) out.atk += v;
+    else if (tt === 78 && v > 0) out.power += v;
     else if (tt === 21) out.ranged += v;
     else if (tt === 23) out.melee += v;
     else if (tt === 29) out.awaken += v;
@@ -1042,6 +1060,19 @@ function enemyCondNotes(unitId, charId, opts, sspOn, w) {
 /* ------------ 气势 MP（口径=soshage引擎: MP≥4 强势 / ≥8 超强势 / ≥12 超一击）------------
    第一击 = 驾驶员/机体被动「MP提升」(trait 46)；技能全开再 + 主动技能 MpBoost (trait 4) */
 const mpToVigor = mp => (mp >= 12 ? 'supercharged' : mp >= 8 ? 'max' : mp >= 4 ? 'high' : 'mid');
+const isAutoVigor = v => v === 'default' || v === 'skill_mp';
+function hasActiveMpSkill(charId, pSpU) {
+  return !!(charId && charId > 0 && charMpSkillOf(charId, pSpU).length > 0);
+}
+function resolveAutoVigor(vigorMode, unitId, charId, skills, first, condAll, pSpU, ussp, enemyMeta) {
+  const baseUseSkills = first ? false : !!skills;
+  const baseMp = (charId && charId > 0) ? mpOf(unitId, charId, baseUseSkills, condAll, pSpU, ussp, enemyMeta) : 0;
+  if (vigorMode === 'skill_mp' && hasActiveMpSkill(charId, pSpU)) {
+    const fullMp = mpOf(unitId, charId, true, condAll, pSpU, ussp, enemyMeta);
+    return { mp: Math.max(fullMp, 12), vigor: 'supercharged' };
+  }
+  return { mp: baseMp, vigor: mpToVigor(baseMp) };
+}
 let _charMeta = null, _charMp = null, _unitMp = null, _skillMp = null, _charMpSp = null, _skillMpSp = null;
 let _charSerMap = null;
 function charSeriesMap() {      // 驾驶员 series_set_id → 系列id (经 units.series_set_id 映射; 低位数减 1e16 只对部分系列成立)
@@ -1247,7 +1278,7 @@ function firstActOfRows(rows, attrs, fdth, mp, opts) {
     if (!FA_STAT[a]) continue;
     if ((r = f(new RegExp('^' + FA_STAT[a])))) { m = /提升\s*(\d+)%/.exec(r.desc || ''); return { k: 'stat', stat: a, name: r.name, v: m ? +m[1] : 0 }; }
   }
-  if ((r = f(/^爆击增幅/))) return { k: 'crit', name: r.name };                                  // ⑪ +暴击率
+  if ((r = f(/^(重)?爆击增幅/))) return { k: 'crit', name: r.name };                                  // ⑪ +暴击率
   if ((r = f(/^保留EN/))) return { k: 'en', name: r.name };                                       // ⑫ EN消耗减
   return { k: 'none', name: null };
 }
@@ -1279,6 +1310,7 @@ function mpOf(unitId, charId, useSkills, condAll, pSpU, ussp, enemyMeta) {
   const cMeta = charMetaOf(charId);
   for (const p of (unitMpAbilities(ussp)[unitId] || [])) { if (p.ctx && condAll === false) continue; if (reqOk(p.reqTags, p.reqSeries, cMeta, p.reqUnits, p.reqTagGroups, p.reqSerGroups)) mp += p.v; }
   if (useSkills) for (const p of charMpSkillOf(charId, pSpU)) { if (p.ctx && condAll === false) continue; mp += p.v; }
+  if (unitId && state.uSk !== false) mp += unitSkillSum(unitId, charId, uMeta, 12);   // 单位技能「MP提升」(如 G-自我EX +3 / V2AB EX +3)
   if (unitId && state.uSk !== false && ultGroupOf(unitId)) mp += ultTraitSum({ id: unitId, ult: 1 }, 12);   // ULT改造能力「MP提升」
   return mp;
 }
@@ -1410,11 +1442,12 @@ function charCritSkillOf(id, spOn) {
    62=被动暴击率 / 12=技能暴击率 / 94=必暴 / 39=暴击损伤 */
 let _uSkillGuar = null;
 function pilotCritInfo(unitId, charId, meta, opts) {
-  let rate = 0, guar = false, cdmg = 0;
-  const ck = list => { for (const p of (list || [])) if (condOk(p, meta, opts)) { if (p.tt === 62 || p.tt === 12) rate += p.v; else if (p.tt === 94) guar = true; else if (p.tt === 39) cdmg += p.v; } };
-  if (unitId && opts.upassive !== false) ck(unitCritAll(opts.ussp)[unitId]);     // 机体被动(随SSP能力变化)
-  if (charId && opts.cpassive !== false) ck(charCritOf(charId, opts.pSpU !== false));     // 驾驶员被动
-  if (opts.skills && charId) ck(charCritSkillOf(charId, opts.pSpU !== false));            // 主动技能
+  let rate = 0, guar = false, cdmg = 0, pRate = 0, pGuar = false;
+  const ck = (list, isPilot) => { for (const p of (list || [])) if (condOk(p, meta, opts)) { if (p.tt === 62 || p.tt === 12) { rate += p.v; if (isPilot) pRate += p.v; } else if (p.tt === 94) { guar = true; if (isPilot) pGuar = true; } else if (p.tt === 39) cdmg += p.v; } };
+  if (unitId && opts.upassive !== false) ck(unitCritAll(opts.ussp)[unitId], false);     // 机体被动(随SSP能力变化; 不计入驾驶员暴击技标记)
+  if (charId && opts.cpassive !== false) ck(charCritOf(charId, opts.pSpU !== false), true);     // 驾驶员被动
+  const useActCritSk = !!(charId && (opts.skills || (opts.critSkill && (!opts.first || opts.faCrit))));
+  if (useActCritSk) ck(charCritSkillOf(charId, opts.pSpU !== false), true);            // 主动技能(或非首动「暴击技必暴」单独计入主动暴击技; 首动仅当首动释放暴击技时计入)
   if (unitId && opts.unitSkill !== false) {   // 机体技能(单位技能): 20=必定发动爆击(单位技能trait空间) — 按机体缓存
     if (_uSkillGuar === null) {
       _uSkillGuar = new Set();
@@ -1428,18 +1461,19 @@ function pilotCritInfo(unitId, charId, meta, opts) {
     if (_uSkillGuar.has(unitId)) guar = true;
   }
   for (const g of grantedTraits(unitId, charId, meta, opts)) {          // 多阶段增益赋予(暴击率/必暴)
-    if (g.trait_type === 62) rate += g.trait_value || 0;
-    else if (g.trait_type === 94) guar = true;
+    if (g.trait_type === 62) { rate += g.trait_value || 0; pRate += g.trait_value || 0; }
+    else if (g.trait_type === 94) { guar = true; pGuar = true; }
     else if (g.trait_type === 39) cdmg += g.trait_value || 0;
   }
-  return { rate: Math.max(0, Math.min(100, rate)), guar, cdmg };
+  const rClamped = Math.max(0, Math.min(100, rate));
+  return { rate: rClamped, guar, cdmg, hasSkillCrit: (pGuar || pRate > 0) };
 }
 /* 含武器基础暴击率 */
 function critInfo(unitId, charId, w, meta, opts) {
   const pc = pilotCritInfo(unitId, charId, meta, opts);
   let wGuar = false;   // 武器侧必暴(trait 94, 含SSP合并)
   try { for (const t of wTraitsOf(w, null, (opts && opts.condAll) !== false)) if (t.trait_type === 94) { wGuar = true; break; } } catch (e) {}
-  return { rate: Math.max(0, Math.min(100, ((w && w.crit_rate) || 0) + pc.rate)), guar: pc.guar || wGuar, cdmg: pc.cdmg };
+  return { rate: Math.max(0, Math.min(100, ((w && w.crit_rate) || 0) + pc.rate)), guar: pc.guar || wGuar, cdmg: pc.cdmg, hasSkillCrit: !!pc.hasSkillCrit };
 }
 const canCrit = ci => ci.guar || ci.rate > 0;
 
@@ -1722,7 +1756,7 @@ function openRecon() {
   const snap = state._calcSnap;
   const G = state.teamCache && state.teamCache.G;
   const _t = state.team;
-  const _sigNow = JSON.stringify([_t.dunit ?? null, _t.dchar ?? null, !!_t.guard, !!_t.sdef, _t.tdef ?? 10000, _t.tcdef ?? 750, _t.defup ?? 0, _t.tAtk ?? 0, _t.tDef ?? 0, _t.tHp ?? 0, _t.atkup ?? 0, _t.oDef ?? 0, _t.oHp ?? 0, !!_t.first, !!_t.skills, _t.vigor || 'default', _t.range ?? null]);
+  const _sigNow = teamSigNow(_t);
   const staleTeam = !(state.teamCache && state.teamCache.sig === _sigNow);   // 无签名或签名不符=旧缓存
   const tr = (!staleTeam && G && snap) ? ((G.main || []).find(x => x.unitId === snap.uid) || null) : null;   // 组队侧同机体行(旧缓存则不采用)
   const _staleNote = state._parRunning
@@ -2932,6 +2966,7 @@ function unitBestPilot(uid, tDef = 20000, tCharDef = 750, pSpU) {
   if (state._ubMap[key]) return state._ubMap[key];
   const u = effUnit(q1('SELECT * FROM units WHERE id=?', [uid]));
   const meta = metaOf(uid);
+  const awkFloor = unitAwakenFloor(uid);
   const isSD = meta.tags.has('SD高达');
   const sdMap = sdCharMap();
   const uBase = Math.floor((u.sp_max_atk || u.max_atk) * 1.4);
@@ -2955,8 +2990,15 @@ function unitBestPilot(uid, tDef = 20000, tCharDef = 750, pSpU) {
       if (!vigorAllows(w.id, vg, mp)) continue;   // 气势/MP 条件不足时不能使用
       const attrs = WATTR[w.attack_attr] || ['melee'];
       let statA = attrs[0], cAtk = -1;
-      for (const a of attrs) { const val = Math.floor(pStat(p, a, pSpU) * (1 + (b[a] || 0) / 100)); if (val > cAtk) { cAtk = val; statA = a; } }
-      const d = Engine.damageWithWeapon(uAtk, cAtk, w, traitsByW[w.id] || [], 5, tDef, tCharDef, { vigor: vg, crit: false, ee: b.dmg + ultDmgPct(u) + _uskDmg });
+      for (const a of attrs) {
+        const baseStat = pStat(p, a, pSpU);
+        const _pct = b[a] || 0;
+        const val = (a === 'awaken' && awkFloor > baseStat)
+          ? (awkFloor + Math.floor(baseStat * _pct / 100))
+          : Math.floor(baseStat * (1 + _pct / 100));
+        if (val > cAtk) { cAtk = val; statA = a; }
+      }
+      const d = Engine.damageWithWeapon(uAtk, cAtk, w, traitsByW[w.id] || [], 5, tDef, tCharDef, { vigor: vg, crit: false, ee: b.dmg + ultDmgPct(u) + _uskDmg, powerPctAdd: b.power || 0 });
       if (!best || d.final > best.dmg) best = { dmg: d.final, weapon: w, vigor: vg, mp };
     }
     if (best) rows.push(Object.assign({ id: p.id, name: p.name, icon: p.icon, rarity: p.rarity }, best));
@@ -3225,7 +3267,7 @@ function pageCalc(v) {
   const c = state.calc;
   /* 计算页与组队页共用同一套「模式/开关」: 首动、主动技能、条件被动、多段、气势、暴击 —— 避免两页口径分叉 */
   c.first = !!state.team.first; c.skills = !!state.team.skills; c.ca = state.team.ca !== false; c.mp = !!state.team.mp;
-  c.fdth = !!state.team.fdth; c.crit = !!state.team.crit;
+  c.fdth = !!state.team.fdth; c.crit = !!state.team.crit; c.critSkill = !!state.team.critSkill;
   c.vigor = state.team.vigor || 'default';   // 气势与组队共用(此前只单向同步)
   if (c.charId && c.unitId && !pilotCanDrive(c.charId, c.unitId)) c.charId = null;   // SD绑定驾驶员不能驾驶其他机体
   const u = effUnit(c.unitId ? q1('SELECT * FROM units WHERE id=?', [c.unitId]) : null);   // ULT改造口径
@@ -3245,8 +3287,9 @@ function pageCalc(v) {
   /* 目标(敌方机体/驾驶员): 与组队页共享同一选择 —— 用于判定「对目标标签生效」的机体/机师/武器条件被动 */
   const tgtU = state.team.dunit || null, tgtC = state.team.dchar || null;
   const em = tgtU ? Object.assign({}, metaOf(tgtU), { ctags: (tgtC && charMetaAll()[tgtC]) ? charMetaAll()[tgtC].tags : null }) : null;
-  const autoMP = c.vigor === 'default' ? mpOf(u ? u.id : null, ch ? ch.id : -1, c.first ? false : c.skills, c.ca, c.pSpU, sspOn, em) : null;
-  let eVigor = autoMP != null ? mpToVigor(autoMP) : c.vigor;
+  const _autoRes = isAutoVigor(c.vigor) ? resolveAutoVigor(c.vigor, u ? u.id : null, ch ? ch.id : -1, c.skills, c.first, c.ca, c.pSpU, sspOn, em) : null;
+  const autoMP = _autoRes ? _autoRes.mp : null;
+  let eVigor = _autoRes ? _autoRes.vigor : c.vigor;
   /* 首动: 首动技能与武器无关的判定(减伤/MP技) — 首动放MP技(需自身MP≥3) → 该次攻击超一击(＋30%) */
   /* 与组队同口径: 首动时不含主动技能, 非首动时才并入主动技能; 其余开关取归一化布尔值 */
   const mp0 = ch ? mpOf(u ? u.id : null, ch.id, c.first ? false : !!c.skills, c.ca !== false, c.pSpU !== false, sspOn, em) : 0;
@@ -3256,7 +3299,7 @@ function pageCalc(v) {
   const uPctS = (u && state.uSk !== false) ? unitSkillAtkPct(u.id, ch ? ch.id : null, metaOf(u.id)) : 0;   // 机体技能开关(独立于主动技能)
   const uPct = uPctP + uPctS;
   const uMeta = u ? metaOf(u.id) : null;
-  const cBonus = ch ? charBonus(ch.id, eVigor, { passive: c.cpassive, cpassive: c.cpassive, skills: (c.first ? false : c.skills), condAll: c.ca, first: c.first, unitId: u ? u.id : null, upassive: c.passive, multiPhase: c.mp, pSpU: c.pSpU !== false, ussp: sspOn, enemyMeta: em }, uMeta) : { dmg: 0, melee: 0, ranged: 0, awaken: 0, atk: 0 };
+  const cBonus = ch ? charBonus(ch.id, eVigor, { passive: c.cpassive, cpassive: c.cpassive, skills: (c.first ? false : c.skills), condAll: c.ca, first: c.first, unitId: u ? u.id : null, upassive: c.passive, multiPhase: c.mp, pSpU: c.pSpU !== false, ussp: sspOn, enemyMeta: em }, uMeta) : { dmg: 0, melee: 0, ranged: 0, awaken: 0, atk: 0, power: 0 };
   const cAllup = Math.max(0, +c.allup || 0);   // 计算页「全能力增加%」: 机体 攻/防/HP/机动 同加
   /* 机体面板(按当前星级/SP/SSP; 不含被动与全能力) — 供页面显示 攻/防/机动/HP */
   const uPanel = key => {
@@ -3266,7 +3309,7 @@ function pageCalc(v) {
     return uStatVal(u, key, uS3, uSp, sspG ? (sspG[key] || 0) : 0);
   };
   const uAtk = Math.floor(uBase * (1 + (uPct + (cBonus.atk || 0) + cAllup) / 100));   // 驾驶员「攻击力提升%」(如(支援时)攻击力提升)计入机体攻击; 全能力% 同组加算
-  const fmtBonus = b => { const parts = []; if (b.dmg) parts.push('增伤+' + b.dmg + '%'); if (b.atk) parts.push('攻击+' + b.atk + '%'); for (const a of ['melee', 'ranged', 'awaken']) if (b[a]) parts.push(STATNAME[a] + '+' + b[a] + '%'); return parts.join('·'); };
+  const fmtBonus = b => { const parts = []; if (b.dmg) parts.push('增伤+' + b.dmg + '%'); if (b.atk) parts.push('攻击+' + b.atk + '%'); if (b.power) parts.push('武装POWER+' + b.power + '%'); for (const a of ['melee', 'ranged', 'awaken']) if (b[a]) parts.push(STATNAME[a] + '+' + b[a] + '%'); return parts.join('·'); };
   const cBonusP = ch ? charBonus(ch.id, eVigor, { passive: true, cpassive: c.cpassive, skills: false, condAll: c.ca, first: c.first, unitId: u ? u.id : null, upassive: c.passive, multiPhase: c.mp, pSpU: c.pSpU !== false, enemyMeta: em }, uMeta) : {};
   const cBonusS = (ch && c.skills && !c.first) ? charBonus(ch.id, eVigor, { passive: false, cpassive: c.cpassive, skills: true, condAll: c.ca, first: c.first, unitId: u ? u.id : null, upassive: c.passive, multiPhase: c.mp, pSpU: c.pSpU !== false, enemyMeta: em }, uMeta) : {};
   const cpassiveTxt = !c.cpassive ? '关' : (fmtBonus(cBonusP) || '无伤害类');
@@ -3343,19 +3386,21 @@ function pageCalc(v) {
   const _wattrs = ws.length ? [...new Set(ws.flatMap(w => WATTR[w.attack_attr] || ['melee']))] : ['ranged', 'melee', 'awaken'];
   const faShow = (c.first && ch) ? firstActOf(ch.id, c.pSpU !== false, _wattrs, c.fdth, mp0) : null;
   let rows = [], hiddenN = 0;
+  const hasMapW = ws.some(w => w.type === 3);
   if (u) {
-    const wsOk = ws.filter(w => vigorAllows(w.id, eVigor, autoMP));   // 气势/MP 条件不足时隐藏
-    hiddenN = ws.length - wsOk.length;
+    const wsScoped = c.mapOnly ? ws.filter(w => w.type === 3) : ws;
+    const wsOk = wsScoped.filter(w => vigorAllows(w.id, eVigor, autoMP));   // 气势/MP 条件不足时隐藏
+    hiddenN = wsScoped.length - wsOk.length;
     rows = wsOk.map(w => {
       const traits = wTraitsOf(w, em, c.ca);
       /* 统一求值: 与「驾驶员 TOP」共用同一函数, 避免两处口径分叉 */
       const _base = weaponCalcBase({ u, ch, w, first: c.first, pSpU: c.pSpU, fdth: c.fdth, mp0, cBonus, vigor: eVigor,
-        passive: c.passive, cpassive: c.cpassive, skills: c.skills, ca: c.ca, mp: c.mp, sspOn, crit: c.crit, uMeta, uSk: state.uSk !== false });
-      const { faW, cAtk, ci, critOn, ee: ee0 } = _base;
+        passive: c.passive, cpassive: c.cpassive, skills: c.skills, ca: c.ca, mp: c.mp, sspOn, crit: c.crit, critSkill: c.critSkill, uMeta, uSk: state.uSk !== false });
+      const { faW, cAtk, ci, critOn, ee: ee0, uskDmg, powerPct } = _base;
       const _o = { u, ch, w, uAtk, vigor: eVigor, dmgTraits: dmgTraitsOf(traits, u && u.role), lv: c.lv, powerAdd: weaponFxInfo(w).distPower };
       const _red = (w.type === 3 ? (((_tgSkill && _tgSkill.redPct) || 0) + _xRed + attrRedOf(_tgSkill, w)) : _tgReduce + _xRed + attrRedOf(_tgSkill, w));
       const dmgs = cols.map(([lbl, tier]) => weaponDmg(_o, _base, tDefForW(tier, w), tCdefForW(c.tCharDef ?? 750, w), _red).final);
-      return { w, cAtk, dmgs, ci, critOn, canCrit: canCrit(ci), fa: faW, ee: ee0,
+      return { w, cAtk, dmgs, ci, critOn, canCrit: canCrit(ci), fa: faW, ee: ee0, uskDmg: uskDmg || 0, powerPct: powerPct || 0,
         redUsed: (w.type === 3 ? (((_tgSkill && _tgSkill.redPct) || 0) + _xRed + attrRedOf(_tgSkill, w)) : _tgReduce + _xRed + attrRedOf(_tgSkill, w)),
         redParts: (w.type === 3 ? [(_tgSkill && _tgSkill.redPct) || 0, _xRed || 0, attrRedOf(_tgSkill, w) || 0, (_tgSkill && _tgSkill.defPct) || 0] : null),
         defUsed: tDefForW(tier0, w), cdefUsed: tCdefForW(c.tCharDef ?? 750, w) };
@@ -3390,7 +3435,7 @@ function pageCalc(v) {
       if (pTags.length && (pfC.series || []).length && pfC.mode === 'or') return pTagM(p) || pSerM(p);   // 任一命中: 标签或系列
       return pTagM(p) && pSerM(p);
     };
-    const pkey = [u.id, c.lv, c.vigor, c.crit ? 1 : 0, c.passive ? 1 : 0, c.cpassive ? 1 : 0, c.skills ? 1 : 0, c.first ? 1 : 0, c.fdth, c.fe ? 1 : 0, c.allup || 0, c.mp ? 1 : 0, c.ca ? 1 : 0, starLv, c.s3u !== false ? 1 : 0, c.spU !== false ? 1 : 0, c.ssp ? 1 : 0, tDef, c.tCharDef ?? 750, state.team.dunit || 0, state.team.dchar || 0, state.team.guard ? 1 : 0, state.team.sdef ? 1 : 0, state.team.tDef || 0, state.team.defup || 0, state.team.tcdef || 0, c.pRar || 0, pfC.role || 0, pfC.rar || 0, (pfC.series || []).join(','), (pfC.tags || []).join(','), pfC.mode || 'and', c.pSpU !== false ? 1 : 0, state.supAct !== false ? 1 : 0, state.maxOn ? 1 : 0, state.ultLv || 0, JSON.stringify(state.ultSkill), _xRed].join('|');
+    const pkey = [u.id, c.lv, c.vigor, c.mapOnly ? 1 : 0, c.crit ? 1 : 0, c.critSkill ? 1 : 0, c.passive ? 1 : 0, c.cpassive ? 1 : 0, c.skills ? 1 : 0, c.first ? 1 : 0, c.fdth, c.fe ? 1 : 0, c.allup || 0, c.mp ? 1 : 0, c.ca ? 1 : 0, starLv, c.s3u !== false ? 1 : 0, c.spU !== false ? 1 : 0, c.ssp ? 1 : 0, tDef, c.tCharDef ?? 750, state.team.dunit || 0, state.team.dchar || 0, state.team.guard ? 1 : 0, state.team.sdef ? 1 : 0, state.team.tDef || 0, state.team.defup || 0, state.team.tcdef || 0, c.pRar || 0, pfC.role || 0, pfC.rar || 0, (pfC.series || []).join(','), (pfC.tags || []).join(','), pfC.mode || 'and', c.pSpU !== false ? 1 : 0, state.supAct !== false ? 1 : 0, state.maxOn ? 1 : 0, state.uSk !== false ? 1 : 0, state.ultLv || 0, JSON.stringify(state.ultSkill), _xRed].join('|');
     if (state._prKey === pkey) pilotRows = state._prRows;
     else {
       const meta = metaOf(u.id);
@@ -3408,8 +3453,9 @@ function pageCalc(v) {
           const fa0 = firstActOfRows(charActSkillRows(p.id, c.pSpU !== false), ['ranged', 'melee', 'awaken'], true, mp0);
           if (!fa0 || (fa0.k !== 'eva' && fa0.k !== 'sway')) continue;
         }
-        const mp = c.vigor === 'default' ? mp0 : 0;
-        let vg = c.vigor === 'default' ? mpToVigor(mp) : c.vigor;
+        const _pAuto = isAutoVigor(c.vigor) ? resolveAutoVigor(c.vigor, u.id, p.id, c.skills, c.first, c.ca, c.pSpU, sspOn, em) : null;
+        const mp = _pAuto ? _pAuto.mp : 0;
+        let vg = _pAuto ? _pAuto.vigor : c.vigor;
         const faRows = c.first ? charActSkillRows(p.id, c.pSpU !== false) : null;
         const faT = c.first ? firstActOfRows(faRows, null, c.fdth, mp0) : null;
         if (faT && faT.k === 'mp') vg = 'supercharged';   // 首动MP技 → 超一击(＋30%)
@@ -3417,11 +3463,11 @@ function pageCalc(v) {
         const uAtkP = Math.floor(uBase * (1 + ((c.passive ? unitPassiveAtkPct(u.id, vg, c.ca, em, sspOn, c.first) : 0) + (state.uSk !== false ? unitSkillAtkPct(u.id, p.id, meta) : 0) + (b.atk || 0) + cAllup) / 100));   // 含「我方全能力+X%」
         let best = null;
         for (const w of ws) {
-          if (w.type === 3) continue;   // 机师伤害排行不计入 MAP 武器(无法防御/口径不同)
-          if (!vigorAllows(w.id, vg, c.vigor === 'default' ? mp : null)) continue;   // 气势/MP 条件不足时不能使用
+          if (c.mapOnly ? (w.type !== 3) : (w.type === 3)) continue;   // 默认算常规/EX武器; 开启「MAP计算」时专算 MAP 武器
+          if (!vigorAllows(w.id, vg, isAutoVigor(c.vigor) ? mp : null)) continue;   // 气势/MP 条件不足时不能使用
           /* 统一求值: 与武器表共用同一函数 */
           const _pb = weaponCalcBase({ u, ch: p, w, first: c.first, pSpU: c.pSpU, fdth: c.fdth, mp0, cBonus: b, vigor: vg, uSk: state.uSk !== false,
-            passive: c.passive, cpassive: c.cpassive, skills: c.skills, ca: c.ca, mp: c.mp, sspOn, crit: c.crit, uMeta });
+            passive: c.passive, cpassive: c.cpassive, skills: c.skills, ca: c.ca, mp: c.mp, sspOn, crit: c.crit, critSkill: c.critSkill, uMeta });
           const attrs = WATTR[w.attack_attr] || ['melee'];
           const faW = _pb.faW, ee0 = _pb.ee;
           let statA = _pb.statKey || attrs[0], cAtk = _pb.cAtk;
@@ -3430,7 +3476,7 @@ function pageCalc(v) {
           const _po = { u, ch: p, w, uAtk: uAtkP, vigor: vg, dmgTraits: dmgTraitsOf(traitsByW[w.id], u && u.role), lv: c.lv, powerAdd: weaponFxInfo(w).distPower };
           const d = weaponDmg(_po, _pb, tDefForW(tDef, w), tCdefForW(c.tCharDef ?? 750, w), _redUsed);
           if (!best || d.final > best.dmg) best = { dmg: d.final, weapon: w, stat: statA, cAtk, pstat: (b[statA] || 0),   // 含被动=仅被动(首动值增幅单列)
-            patk: (b.atk || 0), pdmg: b.dmg, vigor: vg, mp, fa: faW, forceCrit: (ci.guar || ci.rate >= 100),
+            patk: (b.atk || 0), pdmg: b.dmg, vigor: vg, mp, fa: faW, forceCrit: (ci.guar || ci.rate >= 100), skillCrit: !!(c.critSkill && ci.hasSkillCrit && critOn), critRate: ci.rate,
             dbgDef: tDefForW(tDef, w), dbgCdef: tCdefForW(c.tCharDef ?? 750, w), dbgRed: _redUsed, dbgEe: ee0, dbgCrit: critOn, dbgUAtk: uAtkP,
             notice: enemyCondNotes(u.id, p.id, { upassive: c.passive, passive: c.cpassive, pSpU: c.pSpU !== false, condAll: c.ca, enemyMeta: em }, sspOn, w).labels.join('/') };
         }
@@ -3465,6 +3511,7 @@ function pageCalc(v) {
     <div class="chips">
       <span class="rowlabel">突破</span>
       <span class="chip ${c.crit ? 'on' : ''}" id="crit">暴击${c.crit ? (rows.length && !rows[0].canCrit ? ' 开·无暴击' : ' 开') : ' 关'}</span>
+      <span class="chip ${c.critSkill ? 'gold' : ''}" id="ccritsk" title="开: 拥有暴击类技能(含主动重爆击增幅/爆击增幅或暴击被动，如限定支援真·飞鸟75%暴击)的机师直接假设必暴(不混入其他主动增伤技)；无暴击技且武装0%暴击的机师仍按不暴击计算">暴击技必暴${c.critSkill ? ' 开' : ''}</span>
       ${ssrBelow ? `<span class="chip ${uS3 ? 'on' : ''}" id="cal3">三星${uS3 ? ' 开' : ' 关'}</span>
       <span class="chip ${uSp ? 'gold' : ''}" id="casp">SP强化上限${uSp ? ' 开' : ' 关'}</span>` : `${[0,1,2,3].map(n2 => `<span class="chip ${starLv === n2 ? (n2 === 3 ? 'gold' : 'on') : ''}" data-cstar="${n2}">★${n2}</span>`).join('')}`}
       <span class="chip ${sspOn ? 'gold' : ''}" id="ssp">SSP</span>
@@ -3487,6 +3534,7 @@ function pageCalc(v) {
       <span class="chip ${state.maxOn ? 'gold' : ''}" id="cmax" title="开: 条件型叠层被动按最高N%满层(含部队每有/对战次数等); 关: 条件被动按1层; 首动攻击次数型恒0层">max${state.maxOn ? '+ ' : '1'}</span>
       <span class="chip ${state.uSk !== false ? 'gold' : ''}" id="cusk" title="机体技能(单位技能, 如 攻击力提升25%(1回合))是否计入伤害 — 独立于驾驶员主动技能">机技</span>
       <span class="chip ${state.ultLv ? 'gold' : ''}" id="curd" title="ULT改造: 0/50/100级; ≥50解锁ULT武器, 100解锁三选一能力">ULT</span>
+      <span class="chip ${c.mapOnly ? 'gold' : ''}" id="cmaponly" title="开: 仅计算该机体的 MAP 武器伤害与 MAP 驾驶员 TOP10（并展示 MAP 武器公式明细与范围形状）；关: 常规/EX 武器口径">MAP计算${c.mapOnly ? ' 开' : ''}${u && !hasMapW ? '·无' : ''}</span>
     </div>
     ${u ? `<div class="chips tight"><span class="hint" style="align-self:center;margin-right:2px">机体面板:</span>
       ${[['攻击','atk'],['防御','def'],['机动','mob'],['HP','hp']].map(([lbl2,k2]) => {
@@ -3534,9 +3582,9 @@ function pageCalc(v) {
     </div>
     <div class="chips">
       <span class="rowlabel">气势</span>
-      ${[['default', '默认·按MP'], ['mid', '无气势'], ['high', '强势'], ['max', '超强势'], ['supercharged', '超一击']].map(([k, l]) =>
+      ${[['default', '默认·按MP'], ['skill_mp', '技能气势'], ['mid', '无气势'], ['high', '强势'], ['max', '超强势'], ['supercharged', '超一击']].map(([k, l]) =>
         `<span class="chip ${c.vigor === k ? 'gold' : ''}" data-vg="${k}">${l}</span>`).join('')}
-      <span class="chip on">气势 ${vigor.label}${(c.vigor === 'default' && autoMP) ? '(MP' + autoMP + ')' : ''} · 增伤+${vigor.rate}% · 暴击补正 ${c.crit ? '+' + vigor.crit : '关'}</span>
+      <span class="chip on">气势 ${vigor.label}${(isAutoVigor(c.vigor) && autoMP != null) ? '(MP' + autoMP + ')' : ''} · 增伤+${vigor.rate}% · 暴击补正 ${(c.crit || (rows.length && rows[0].critOn)) ? '+' + vigor.crit : '关'}</span>
     </div>
     <div class="card" style="padding:6px 10px">
       ${_tgU ? `<div class="subnote" style="text-align:left;margin-bottom:4px;color:#9fe8c0">已选目标机体：按该机体实际防御 ${fmt(_tgDef1)} / 守备 ${fmt(_tgCdef1 || 0)} 计算（各靶防御列同值），减伤 ${Math.round(_tgReduce)}%</div>` : ''}
@@ -3545,14 +3593,15 @@ function pageCalc(v) {
       ${rows.map(({ w, dmgs, ci, fa }) => {
         const best = Math.max(...dmgs);
         const wnot = enemyCondNotes(null, null, { condAll: c.ca, enemyMeta: em }, sspOn, w).labels.join('/');
-        return `<tr class="${dmgs[1] === best ? 'best' : ''}" data-wid="${w.id}" style="cursor:pointer"><td class="l">${esc(w.name)}${AATTR[w.weapon_attr] ? ' <span class="wattr a' + (w.weapon_attr || 0) + '">' + AATTR[w.weapon_attr] + '</span>' : ''}${fa ? ' <span style="color:#7df0a8;font-size:9.5px;font-weight:400">' + esc(faShort(fa)) + '</span>' : ''} <span style="color:var(--dim);font-size:10px">${w.range_min}-${w.range_max}${w.type === 3 ? '·MAP' : ''}</span>${mapAfterMove(w) ? MAPM_TAG : ''}${(ci.guar || ci.rate >= 100) ? ' <span style="color:#7df0a8;font-weight:700;font-size:10px">必暴</span>' : ''}${wnot ? ' <span style="color:#f5c451;font-size:10px">条件:' + esc(wnot) + '</span>' : ''}</td>
-        ${dmgs.map(d => `<td class="v ${d === best ? 'hot' : ''}">${fmt(d)}</td>`).join('')}</tr>`; }).join('') || '<tr><td class="l" colspan="4" style="color:var(--dim)">请选择机体与驾驶员</td></tr>'}
+        return `<tr class="${dmgs[1] === best ? 'best' : ''}" data-wid="${w.id}" style="cursor:pointer"><td class="l">${esc(w.name)}${AATTR[w.weapon_attr] ? ' <span class="wattr a' + (w.weapon_attr || 0) + '">' + AATTR[w.weapon_attr] + '</span>' : ''}${fa ? ' <span style="color:#7df0a8;font-size:9.5px;font-weight:400">' + esc(faShort(fa)) + '</span>' : ''} <span style="color:var(--dim);font-size:10px">${w.range_min}-${w.range_max}${w.type === 3 ? '·MAP' : ''}</span>${mapAfterMove(w) ? MAPM_TAG : ''}${(ci.guar || ci.rate >= 100) ? ' <span style="color:#7df0a8;font-weight:700;font-size:10px">必暴</span>' : ((c.critSkill && ci.hasSkillCrit) ? ' <span style="color:#7df0a8;font-weight:700;font-size:10px">暴击技</span>' : '')}${wnot ? ' <span style="color:#f5c451;font-size:10px">条件:' + esc(wnot) + '</span>' : ''}</td>
+        ${dmgs.map(d => `<td class="v ${d === best ? 'hot' : ''}">${fmt(d)}</td>`).join('')}</tr>`; }).join('') || `<tr><td class="l" colspan="4" style="color:var(--dim)">${(u && c.mapOnly && !hasMapW) ? '当前机体无 MAP 武器（关闭「MAP计算」可查看常规/EX武器）' : '请选择机体与驾驶员'}</td></tr>`}
       </table>
+      ${(c.mapOnly && rows.length && rows[0].w.type === 3) ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--line)">${mapShapeHtml(rows[0].w, u)}</div>` : ''}
     </div>
     <div class="chips"><span class="chip" id="recon" title="对比「计算页」与「组队页」对同一机体的伤害口径">对账</span></div>
-    ${pilotRows.length ? `<div class="card"><h4>驾驶员伤害 TOP${Math.min(10, pilotRows.length)} · ${esc(u.name)}（${c.vigor === 'default' ? '默认战意·按MP' : Engine.VIGOR[c.vigor].label} · ${tgtLabel}${c.crit ? ' · 暴击开' : ''}${isSDUnit ? ' · SD专属' : ''}）</h4>
+    ${pilotRows.length ? `<div class="card"><h4>${c.mapOnly ? 'MAP 伤害 · ' : ''}驾驶员伤害 TOP${Math.min(10, pilotRows.length)} · ${esc(u.name)}（${c.vigor === 'default' ? '默认战意·按MP' : (c.vigor === 'skill_mp' ? '技能气势·有MP技超一击' : Engine.VIGOR[c.vigor].label)} · ${tgtLabel}${c.crit ? ' · 暴击开' : ''}${c.critSkill ? ' · 暴击技必暴' : ''}${isSDUnit ? ' · SD专属' : ''}）</h4>
       ${pilotRows.slice(0, 10).map((r, i) => `<div class="trow" data-pid="${r.id}"><span class="rk ${i < 3 ? 'g' : ''}">${i + 1}</span>${avDrv(r.icon, r.role, r.rarity)}
-        <div class="nm">${esc(r.name)} ${rarTag(r.rarity)} ${ch && ch.id === r.id ? '<span style="color:#7df0a8;font-size:10px">当前</span>' : ''}<small>${STATNAME[r.stat]} ${r.cAtk}${r.pstat ? ' 含被动+' + r.pstat + '%' : ''}${r.fa && r.fa.k === 'stat' ? '·首动+' + r.fa.v + '%' : ''}${r.patk ? ' 攻击+' + r.patk + '%' : ''} · <span style="color:#f5c451">${Engine.VIGOR[r.vigor].label}${c.vigor === 'default' ? '(' + (r.mp || 0) + ')' : ''}</span> · ${esc(r.weapon.name)}${r.forceCrit ? ' <span style="color:#7df0a8;font-weight:700">必暴</span>' : ''}${r.notice ? ' · <span style="color:#f5c451">条件:' + esc(r.notice) + '</span>' : ''}${supCountsBadge(r.sup)}</small></div>
+        <div class="nm">${esc(r.name)} ${rarTag(r.rarity)} ${ch && ch.id === r.id ? '<span style="color:#7df0a8;font-size:10px">当前</span>' : ''}<small>${STATNAME[r.stat]} ${r.cAtk}${r.pstat ? ' 含被动+' + r.pstat + '%' : ''}${r.fa && r.fa.k === 'stat' ? '·首动+' + r.fa.v + '%' : ''}${r.patk ? ' 攻击+' + r.patk + '%' : ''} · <span style="color:#f5c451">${Engine.VIGOR[r.vigor].label}${isAutoVigor(c.vigor) ? '(' + (r.mp || 0) + ')' : ''}</span> · ${esc(r.weapon.name)}${r.forceCrit ? ' <span style="color:#7df0a8;font-weight:700">必暴</span>' : (r.skillCrit ? ' <span style="color:#7df0a8;font-weight:700">暴击技' + (r.critRate ? ' ' + r.critRate + '%' : '') + '</span>' : '')}${r.notice ? ' · <span style="color:#f5c451">条件:' + esc(r.notice) + '</span>' : ''}${supCountsBadge(r.sup)}</small></div>
         <span style="text-align:right;white-space:nowrap">${r.fa ? `<div style="font-size:9px;color:#7df0a8;font-weight:400;white-space:nowrap">${esc(faShort(r.fa))}</div>` : ''}<span class="val g">${fmt(r.dmg)}</span><div style="margin-top:2px;display:flex;gap:6px;justify-content:flex-end"><span class="fbtn" data-csel="${r.id}" style="padding:2px 10px;font-size:10.5px">选择</span><span class="fbtn" data-cdet="${r.id}" style="padding:2px 10px;font-size:10.5px">详情</span></div></span></div>`).join('')}
       <div class="subnote" style="text-align:left">点击「选择」选用驾驶员，「详情」查看驾驶员图鉴</div>
       ${c.fe ? `<div class="subnote" style="text-align:left;color:#f5c451">备注：列表按「当前机体+技师」的实际被动 MP 判定首动。特定组合下技师被动 MP 生效（MP≥3）时，首动会先放「MP提升」而不是闪避，因此该组合不会出现在此列表。</div>` : ''}</div>` : ''}
@@ -3562,11 +3611,15 @@ function pageCalc(v) {
     const traits = wTraitsOf(w, em, c.ca);
     /* 公式明细必须与武器表/驾驶员TOP同口径: 直接用该行已算好的 增伤(ee) 与 减伤(redUsed) */
     const det = Engine.damageWithWeapon(uAtk, cAtk, w, dmgTraitsOf(traits, u && u.role), c.lv, tDefForW(tDef, w), tCdefForW(c.tCharDef ?? 750, w),
-      { vigor: eVigor, crit: rows[0].critOn, ee: (rows[0].ee != null ? rows[0].ee : cBonus.dmg), critDmgAdd: rows[0].critOn ? rows[0].ci.cdmg : 0, defReduce: (rows[0].redUsed != null ? rows[0].redUsed : (_tgReduce + attrRedOf(_tgSkill, rows[0].w))), powerAdd: weaponFxInfo(rows[0].w).distPower });
-    const eeTot = vigor.rate + cBonus.dmg + (det.critDmg || 0);
-    $('detail').innerHTML = `威力 <b>${fmt(Engine.weaponPower(rows[0].w, c.lv))}</b>${det.powerPct ? ' → 修正威力 <b>' + fmt(det.effPower) + '</b>（效果+' + det.powerPct + '%）' : ''}<br>基础 <b>${fmt(det.base)}</b> × 修正系数 <b>${det.corrFactor}</b> → 战斗值 <b>${fmt(det.battle)}</b><br>
-      增伤 +${eeTot}%（${vigor.label}${vigor.rate}${cBonus.dmg ? ' · 驾驶员+' + cBonus.dmg : ''}${det.critDmg ? ' · 暴击损伤+' + det.critDmg : ''}）${rows[0].critOn ? ' · 暴击 ×' + ((vigor.crit + 100) / 100).toFixed(2) : ''} → <span style="color:#7df0a8;font-weight:700">最终 ${fmt(det.final)}</span>
-      ${c.crit ? (rows[0].canCrit ? `<br><span style="color:var(--dim)">暴击能力: 武器${w.crit_rate || 0}%${rows[0].ci.guar ? ' · 必定暴击' : (rows[0].ci.rate !== (w.crit_rate || 0) ? ' · 含被动技能+至' + rows[0].ci.rate + '%' : '')}${(!rows[0].ci.guar && rows[0].ci.rate >= 100) ? ' · <span style="color:#7df0a8">必暴</span>' : ''}</span>` : '<br><span style="color:#ff9f43">该武器/机师无暴击能力 → 暴击开关不生效</span>') : (rows.some(rw => rw.ci.guar || rw.ci.rate >= 100) ? '<br><span style="color:#7df0a8">含暴击率100%/必暴武器 → 自动按暴击计算</span>' : '')}
+      { vigor: eVigor, crit: rows[0].critOn, ee: (rows[0].ee != null ? rows[0].ee : cBonus.dmg), critDmgAdd: rows[0].critOn ? rows[0].ci.cdmg : 0, defReduce: (rows[0].redUsed != null ? rows[0].redUsed : (_tgReduce + attrRedOf(_tgSkill, rows[0].w))), powerAdd: weaponFxInfo(rows[0].w).distPower, powerPctAdd: rows[0].powerPct || 0 });
+    const rowEe = rows[0].ee != null ? rows[0].ee : cBonus.dmg;
+    const eeTot = vigor.rate + rowEe + (det.critDmg || 0);
+    const uskDmg = rows[0].uskDmg || 0;
+    const faBurst = (rows[0].fa && rows[0].fa.k === 'burst') ? rows[0].fa.v : 0;
+    const ultDmg = ultDmgPct(u);
+    $('detail').innerHTML = `${w.type === 3 ? '<span style="color:#7df0a8;font-weight:700">[MAP 武器 · 无视防御姿态减伤]</span><br>' : ''}威力 <b>${fmt(Engine.weaponPower(rows[0].w, c.lv))}</b>${det.powerPct ? ' → 修正威力 <b>' + fmt(det.effPower) + '</b>（效果+' + det.powerPct + '%' + (rows[0].powerPct ? '，含机师武装POWER+' + rows[0].powerPct + '%' : '') + '）' : ''}<br>基础 <b>${fmt(det.base)}</b> × 修正系数 <b>${det.corrFactor}</b> → 战斗值 <b>${fmt(det.battle)}</b><br>
+      增伤 +${eeTot}%（${vigor.label}${vigor.rate}${cBonus.dmg ? ' · 驾驶员+' + cBonus.dmg : ''}${faBurst ? ' · 首动+' + faBurst : ''}${uskDmg ? ' · 单位技能+' + uskDmg : ''}${ultDmg ? ' · ULT+' + ultDmg : ''}${det.critDmg ? ' · 暴击损伤+' + det.critDmg : ''}）${rows[0].critOn ? ' · 暴击 ×' + ((vigor.crit + 100) / 100).toFixed(2) : ''} → <span style="color:#7df0a8;font-weight:700">最终 ${fmt(det.final)}</span>
+      ${(c.crit || c.critSkill) ? (rows[0].canCrit ? `<br><span style="color:var(--dim)">暴击能力: 武器${w.crit_rate || 0}%${rows[0].ci.guar ? ' · 必定暴击' : (rows[0].ci.rate !== (w.crit_rate || 0) ? ' · 含技能/被动+至' + rows[0].ci.rate + '%' : '')}${(!rows[0].ci.guar && rows[0].ci.rate >= 100) ? ' · <span style="color:#7df0a8">必暴</span>' : (c.critSkill && rows[0].ci.hasSkillCrit ? ' · <span style="color:#7df0a8">暴击技假设必暴</span>' : '')}</span>` : '<br><span style="color:#ff9f43">该武器/机师无暴击能力 → 暴击不生效</span>') : (rows.some(rw => rw.ci.guar || rw.ci.rate >= 100) ? '<br><span style="color:#7df0a8">含暴击率100%/必暴武器 → 自动按暴击计算</span>' : '')}
       ${(() => { const gs = grantedTraits(u.id, ch ? ch.id : null, uMeta, { cpassive: c.cpassive, upassive: c.passive, multiPhase: c.mp, condAll: c.ca, vigor: eVigor, ussp: sspOn }).map(grantTxt).filter(Boolean);
         return gs.length ? `<br><span style="color:#f5c451">多阶段增益(EX${c.mp ? 2 : 1}) 赋予: ${gs.join(' · ')}</span>` : ''; })()}${ecDet.length ? `<br><span style="color:#f5c451">对特定对手生效的加成(已计入): ${ecDet.join(' · ')}</span>` : ''}`;
   }
@@ -3575,7 +3628,8 @@ function pageCalc(v) {
   v.querySelectorAll('[data-cdet]').forEach(el => el.onclick = (ev) => { ev.stopPropagation(); const id = +el.dataset.cdet; const cc = q1('SELECT name FROM characters WHERE id=?', [id]); push({ page: 'char', title: cc ? cc.name : '', id }); });
   v.querySelectorAll('table.ctable tr[data-wid]').forEach(tr => tr.onclick = () => { const id = +tr.dataset.wid; const ww = q1('SELECT name FROM weapons WHERE id=?', [id]); push({ page: 'weapon', title: ww ? ww.name : '', id }); });
   v.querySelectorAll('[data-vg]').forEach(el => el.onclick = () => { c.vigor = el.dataset.vg; state.team.vigor = el.dataset.vg; markRankDirty(); render(); });   // 气势与组队共用
-  $('crit').onclick = () => { c.crit = !c.crit; state.team.crit = c.crit; markRankDirty(); render(); };   // 暴击与组队共用
+  $('crit').onclick = () => { c.crit = !c.crit; if (c.crit) c.critSkill = false; state.team.crit = c.crit; state.team.critSkill = c.critSkill; state._prKey = null; markRankDirty(); render(); };   // 暴击与组队共用(与暴击技必暴互斥)
+  if ($('ccritsk')) $('ccritsk').onclick = () => { c.critSkill = !c.critSkill; if (c.critSkill) c.crit = false; state.team.critSkill = c.critSkill; state.team.crit = c.crit; state._prKey = null; markRankDirty(); render(); };
   if ($('cal3')) $('cal3').onclick = () => { c.s3u = !(c.s3u !== false); if (!(c.s3u !== false)) c.ssp = false; render(); };
   if ($('casp')) $('casp').onclick = () => { c.spU = !(c.spU !== false); if (!(c.spU !== false)) c.ssp = false; render(); };
   v.querySelectorAll('[data-cstar]').forEach(el => el.onclick = () => { c.star = +el.dataset.cstar; if (c.star < 3) c.ssp = false; render(); });   // 星级单选
@@ -3585,13 +3639,14 @@ function pageCalc(v) {
   $('cpassive').onclick = () => { c.cpassive = !c.cpassive; render(); };
   $('skills').onclick = () => { c.skills = !c.skills; if (c.skills) c.first = false; state.team.skills = c.skills; state.team.first = c.first; state.teamCache = null; state._teamAutoTried = true; render(); };   // 主动技能 ⇄ 首动(与组队共用)
   $('cfirst').onclick = () => { c.first = !c.first; if (c.first) { c.skills = false; c.mp = false; } state.team.first = c.first; state.team.skills = c.skills; state.team.mp = c.mp; state.teamCache = null; state._teamAutoTried = true; render(); };   // 首动(与组队共用)
-  if ($('cfdth')) $('cfdth').onclick = () => { c.fdth = !c.fdth; render(); };
-  $('mp').onclick = () => { if (c.first) return; c.mp = !c.mp; render(); };   // 首动模式下不可开多段增益
-  $('ca').onclick = () => { c.ca = !c.ca; render(); };
+  if ($('cfdth')) $('cfdth').onclick = () => { c.fdth = !c.fdth; state.team.fdth = c.fdth; markRankDirty(); render(); };
+  $('mp').onclick = () => { if (c.first) return; c.mp = !c.mp; state.team.mp = c.mp; markRankDirty(); render(); };   // 首动模式下不可开多段增益(同步组队)
+  $('ca').onclick = () => { c.ca = !c.ca; state.team.ca = c.ca; markRankDirty(); render(); };
   $('csupact').onclick = () => { state.supAct = !(state.supAct !== false); render(); };
   $('cmax').onclick = () => { state.maxOn = !state.maxOn; render(); };
-  if ($('cusk')) $('cusk').onclick = () => { state.uSk = !(state.uSk !== false); render(); };
+  if ($('cusk')) $('cusk').onclick = () => { state.uSk = !(state.uSk !== false); state._prKey = null; render(); };
   if ($('curd')) $('curd').onclick = () => openUltSheet();
+  if ($('cmaponly')) $('cmaponly').onclick = () => { c.mapOnly = !c.mapOnly; state._prKey = null; render(); };
   if ($('tcdef2')) $('tcdef2').onchange = () => { c.tCharDef = +$('tcdef2').value || 0; state.team.tcdef = c.tCharDef; render(); };
   v.querySelectorAll('[data-prar]').forEach(el => el.onclick = () => { const r = el.dataset.prar; if (r === 'all') c.pRar = []; else c.pRar = rarToggle(c.pRar, +r); state._prKey = null; render(); });
   if ($('cpser')) $('cpser').onclick = () => openTagPicker('pickc', () => render());
@@ -3901,7 +3956,7 @@ let _sdCharMap = null;
    敌方条件(target=AttackTarget, 发起对战的敌方包含X标签)按每个攻击方单独判定 → x 列表 */
 /* 该机体+驾驶员在当前设置下的战斗气势(攻防两侧共用; 默认按被动MP自动判定, 首动放MP技→超一击) */
 function scenarioVigorOf(u, charId, t, sspOn) {
-  let v = (t.vigor === 'default') ? mpToVigor((u && charId) ? mpOf(u.id, charId, t.first ? false : !!t.skills, t.ca, t.pSpU, sspOn) : 0) : t.vigor;
+  let v = isAutoVigor(t.vigor) ? ((u && charId) ? resolveAutoVigor(t.vigor, u.id, charId, t.skills, t.first, t.ca, t.pSpU, sspOn).vigor : 'mid') : t.vigor;
   if (t.first && charId) {
     const mpP = u ? mpOf(u.id, charId, false, t.ca, t.pSpU, sspOn) : 0;
     const f0 = firstActOfRows(charActSkillRows(charId, t.pSpU !== false), null, t.fdth, mpP);
@@ -3930,7 +3985,7 @@ function _charAbilRows(id) {   // 性能: 驾驶员能力行缓存(静态数据)
 }
 const _dsCache = {};
 function defenderSkills(unitId, charId, sdefOn, sspOn, vigor, condAll) {
-  const _k = unitId + '|' + (charId || 0) + '|' + (sdefOn ? 1 : 0) + (sspOn ? 1 : 0) + '|' + vigor + '|' + (condAll ? 1 : 0);
+  const _k = unitId + '|' + (charId || 0) + '|' + (sdefOn ? 1 : 0) + (sspOn ? 1 : 0) + '|' + vigor + '|' + (condAll ? 1 : 0) + '|' + (state.uSk !== false ? 1 : 0);
   if (_dsCache[_k]) return _dsCache[_k];
   const _r = _defenderSkillsImpl(unitId, charId, sdefOn, sspOn, vigor, condAll);
   _dsCache[_k] = _r;
@@ -3986,19 +4041,69 @@ function _defenderSkillsImpl(unitId, charId, sdefOn, sspOn, vigor, condAll) {
   };
   scan(unitAbilitiesOf(unitId, sspOn));   // 随SSP能力变化(防御力提升 LV1→LV2 等)
   if (charId) scan(_charAbilRows(charId));
+  if (state.uSk !== false) {   // 单位技能防御/减伤(tt=3 防御力提升 / tt=11 受伤减轻或属性减伤, 如 00R/新吉翁号/V2AB/G-自我EX)
+    for (const t of unitSkillTraitsOf(unitId)) {
+      if (!t || !(t.trait_value > 0)) continue;
+      if (t.active_condition && !unitSkillCondOk(t.active_condition, charId, meta)) continue;
+      const tt = +t.trait_type_index, v = +t.trait_value || 0;
+      if (tt === 3) out.defPct += v;
+      else if (tt === 11) {
+        const d = String(t.desc || '').replace(/\n/g, '');
+        const am = /敌方使用([^的，,]{1,20}?)武装攻击时/.exec(d);
+        if (am) {
+          const attrs = ['物理', '光束', '特殊'].filter(a => am[1].indexOf(a) >= 0 || (a === '光束' && am[1].indexOf('镭射') >= 0));
+          if (attrs.length) { out.attrRed = out.attrRed || []; out.attrRed.push({ attrs, v }); continue; }
+        }
+        out.redPct += v;
+      }
+    }
+  }
   out.redPct += ultRedPct({ id: unitId, ult: 1 });   // ULT改造能力「威力抵御」三选一生效时
   return out;
 }
 /* 武器条件效果(「发起对战的敌方包含「X」标签/系列时…」, cond 存 AttackTarget 条件):
    指定对手时按对手标签/系列匹配, 未指定时按条件全开 */
+/* 武器效果回退: 补齐 weapon_fx 已有但 weapon_traits 漏建的词条:
+   ① 爆击损伤提升(trait_type=39: 死亡骑士EX HADES EX +40%、G-时神等)
+   ② 贯穿防御减少(trait_type=9: G-自我EX 光子鱼雷MAP -20%、海德拉EX -15%等) */
+function weaponFxCritFallback() {
+  return _qc('wFxCritFallback', () => {
+    const has39 = new Set();
+    for (const r of q('SELECT weapon_id, level FROM weapon_traits WHERE trait_type=39')) has39.add(r.weapon_id + ':' + r.level);
+    const hasSsp39 = new Set();
+    for (const r of q('SELECT DISTINCT weapon_id FROM weapon_ssp_traits WHERE trait_type=39')) hasSsp39.add(r.weapon_id);
+    const has9 = new Set();
+    for (const r of q('SELECT weapon_id, level FROM weapon_traits WHERE trait_type IN (9,10)')) has9.add(r.weapon_id + ':' + r.level);
+    const byWid = {};
+    for (const r of q("SELECT weapon_id, level, name, desc FROM weapon_fx WHERE name LIKE '%爆击损伤提升%' OR name LIKE '%暴击损伤提升%'")) {
+      if (has39.has(r.weapon_id + ':' + r.level) || hasSsp39.has(r.weapon_id)) continue;
+      const m = /自身[爆暴]击损伤提升\s*(\d+)%/.exec(String(r.desc || ''));
+      if (!m) continue;
+      (byWid[r.weapon_id] = byWid[r.weapon_id] || []).push({
+        weapon_id: r.weapon_id, level: r.level, trait_type: 39, trait_value: +m[1], desc: r.desc || '', cond: ''
+      });
+    }
+    for (const r of q("SELECT weapon_id, level, name, desc FROM weapon_fx WHERE name LIKE '%贯穿%' OR desc LIKE '%以敌方防御力减少%'")) {
+      if (has9.has(r.weapon_id + ':' + r.level)) continue;
+      const m = /以敌方防御力减少\s*(\d+)%/.exec(String(r.desc || ''));
+      if (!m) continue;
+      (byWid[r.weapon_id] = byWid[r.weapon_id] || []).push({
+        weapon_id: r.weapon_id, level: r.level, trait_type: 9, trait_value: -(+m[1]), desc: r.desc || '', cond: ''
+      });
+    }
+    return byWid;
+  });
+}
 let _wtRows = {};   // 性能: 每武器 traits 行 + cond 解析结果缓存(排序/核算热路径)
 function _wtRowsOf(wid) {   // 每武器 weapon_traits 行 + cond 解析缓存({tr, cq})
   let rows = _wtRows[wid];
   if (!rows) {
-    rows = _wtRows[wid] = q('SELECT * FROM weapon_traits WHERE weapon_id=?', [wid]).map(tr => {
+    const base = q('SELECT * FROM weapon_traits WHERE weapon_id=?', [wid]).map(tr => {
       if (!tr.cond) return { tr, cq: null };
       try { return { tr, cq: condTagsOf(JSON.parse(tr.cond)) }; } catch (e) { return { tr, cq: null }; }
     });
+    const fb = weaponFxCritFallback()[wid];
+    rows = _wtRows[wid] = fb ? base.concat(fb.map(tr => ({ tr, cq: null }))) : base;
   }
   return rows;
 }
@@ -4117,23 +4222,28 @@ function weaponCalcBase(o) {
   const faW = (o.first && o.ch) ? (faByAttr[attrs[0]] || firstActOf(o.ch.id, o.pSpU !== false, attrs, o.fdth, o.mp0)) : null;
   let statKey = attrs[0], cAtk = 1500;
   if (o.ch) {
+    const awkFloor = (o.u && o.passive !== false) ? unitAwakenFloor(o.u.id) : 0;
     for (const a of attrs) {
       const fa = faByAttr[a] || null;
-      const v = Math.floor(pStat(o.ch, a, o.pSpU) * (1 + ((o.cBonus[a] || 0) + (fa && fa.k === 'stat' && fa.stat === a ? fa.v : 0)) / 100));
+      const baseStat = pStat(o.ch, a, o.pSpU);
+      const _pct = (o.cBonus[a] || 0) + (fa && fa.k === 'stat' && fa.stat === a ? fa.v : 0);
+      const v = (a === 'awaken' && awkFloor > baseStat)
+        ? (awkFloor + Math.floor(baseStat * _pct / 100))
+        : Math.floor(baseStat * (1 + _pct / 100));
       if (v > cAtk || cAtk === 1500) { cAtk = v; statKey = a; }   // 取三属性(射击/格斗/觉醒)中实际最高的一项
     }
   }
   const ci = critInfo(o.u.id, o.ch ? o.ch.id : null, o.w, o.uMeta, {
-    upassive: o.passive, cpassive: o.cpassive, skills: (o.first ? false : o.skills),
+    upassive: o.passive, cpassive: o.cpassive, skills: (o.first ? false : o.skills), critSkill: !!o.critSkill, first: !!o.first, faCrit: !!(faW && faW.k === 'crit'),
     condAll: o.ca, vigor: o.vigor, multiPhase: o.mp, pSpU: o.pSpU !== false, ussp: o.sspOn, unitSkill: o.uSk !== false });
-  const critOn = canCrit(ci) && (o.crit || ci.guar || ci.rate >= 100);
+  const critOn = canCrit(ci) && (o.crit || ci.guar || ci.rate >= 100 || !!(o.critSkill && ci.hasSkillCrit));
   const _uskDmg = (o.u && o.uSk !== false) ? unitSkillDmgPct(o.u.id, o.ch ? o.ch.id : null, o.uMeta || metaOf(o.u.id)) : 0;
   const ee0 = o.cBonus.dmg + (faW && faW.k === 'burst' ? faW.v : 0) + ultDmgPct(o.u) + _uskDmg;
-  return { attrs, statKey, faW, cAtk, ci, critOn, ee: ee0 };
+  return { attrs, statKey, faW, cAtk, ci, critOn, ee: ee0, uskDmg: _uskDmg, powerPct: o.cBonus.power || 0 };
 }
 function weaponDmg(o, base, tDef, tCdef, red) {
   return Engine.damageWithWeapon(o.uAtk, base.cAtk, o.w, o.dmgTraits || [], o.lv || 5, tDef, tCdef,
-    { vigor: o.vigor, crit: base.critOn, ee: base.ee, critDmgAdd: base.critOn ? base.ci.cdmg : 0, defReduce: red, powerAdd: o.powerAdd });
+    { vigor: o.vigor, crit: base.critOn, ee: base.ee, critDmgAdd: base.critOn ? base.ci.cdmg : 0, defReduce: red, powerAdd: o.powerAdd, powerPctAdd: base.powerPct || 0 });
 }
 
 const _qcStore = {};
@@ -4171,11 +4281,21 @@ function buildRanking(f, cfg, opts = {}) {
   allW.forEach(w => { allWId[w.id] = w; (wByUnit[w.unit_id] = wByUnit[w.unit_id] || []).push(w); });
   const ultWOn = ultTotal() >= 50;   // ULT改造武器: 总Lv≥50解锁(隐藏未解锁的该武器)
   const traitsByW = {};
-  const sspTrByW = {};   // weapon_effect 合并行(SSP能力变化同层, 无同型才计数)
-  for (const r of q('SELECT weapon_id, trait_type, trait_value, desc FROM weapon_ssp_traits')) {
-    (sspTrByW[r.weapon_id] = sspTrByW[r.weapon_id] || []).push({ level: 5, trait_type: r.trait_type, trait_value: r.trait_value, desc: r.desc, cond: '' });
-  }
-  q('SELECT weapon_id, level, trait_type, trait_value, desc, cond FROM weapon_traits WHERE level=5').forEach(t => {
+  const sspTrByW = _qc('sspTrByW', () => {
+    const m = {};
+    for (const r of q('SELECT weapon_id, trait_type, trait_value, desc FROM weapon_ssp_traits')) {
+      (m[r.weapon_id] = m[r.weapon_id] || []).push({ level: 5, trait_type: r.trait_type, trait_value: r.trait_value, desc: r.desc, cond: '' });
+    }
+    return m;
+  });
+  const _wTraitsL5 = _qc('wTraitsL5', () => {
+    const base = q('SELECT weapon_id, level, trait_type, trait_value, desc, cond FROM weapon_traits WHERE level=5');
+    const fb = weaponFxCritFallback();
+    const extra = [];
+    for (const wid in fb) for (const tr of fb[wid]) if (tr.level === 5) extra.push(tr);
+    return extra.length ? base.concat(extra) : base;
+  });
+  _wTraitsL5.forEach(t => {
     if (t.cond) {                                   // 武器条件效果: 按对手判定(未指定时条件全开)
       let c = null; try { c = JSON.parse(t.cond); } catch (e) { c = null; }
       if (c) {
@@ -4232,7 +4352,7 @@ function buildRanking(f, cfg, opts = {}) {
     const defReduceBase = opts.defReduce || 0;
     /* MAP 武器的减伤由 defReduceFn 内部按规则处理(只算技能/条件减伤, 不含姿态), 此处不再一刀切归零 */
     const defReduceFor = w => (opts.defReduceFn ? opts.defReduceFn(meta, w) : ((w && w.type === 3) ? 0 : defReduceBase));
-    const cbOpts = vigor => ({ passive: P.cpassive, cpassive: P.cpassive, skills: first ? false : P.skills, condAll: P.condAll, first, unitId: un.id, upassive: P.passive, multiPhase: P.mp, vigor, enemyMeta: opts.enemyMeta, pSpU: P.pSpU, ussp: sspWOn, unitSkill: P.uSk });
+    const cbOpts = vigor => ({ passive: P.cpassive, cpassive: P.cpassive, skills: first ? false : P.skills, critSkill: !!opts.critSkill, condAll: P.condAll, first, unitId: un.id, upassive: P.passive, multiPhase: P.mp, vigor, enemyMeta: opts.enemyMeta, pSpU: P.pSpU, ussp: sspWOn, unitSkill: P.uSk });
     let cands = meta.tags.has('SD高达')
       ? [sdOwnChar(un)].filter(Boolean)     // SD机体只能本机驾驶员
       : allPilots.filter(p => { const owned = sdMap[p.id]; return !owned || owned.has(un.id); });   // SD绑定驾驶员不能驾驶其他机体
@@ -4258,8 +4378,9 @@ function buildRanking(f, cfg, opts = {}) {
       const skRows = first ? charActSkillRows(p.id, P.pSpU) : null;
       const mp0 = mpOf(un.id, p.id, first ? false : P.skills, P.condAll, P.pSpU, sspWOn, opts.enemyMeta);   // 被动MP: 首动MP提升释放条件(MP≥3)用
       const faTop = first ? firstActOfRows(skRows, null, fdth, mp0) : null;
-      const mp = auto ? mp0 : 0;
-      const vigor = (first && faTop.k === 'mp') ? 'supercharged' : (auto ? mpToVigor(mp) : cfg.vigor);   // 首动MP技(MP≥3) → 超一击(+30%)
+      const _aRes = auto ? resolveAutoVigor(opts.skillMp ? 'skill_mp' : 'default', un.id, p.id, P.skills, first, P.condAll, P.pSpU, sspWOn, opts.enemyMeta) : null;
+      const mp = _aRes ? _aRes.mp : 0;
+      const vigor = (first && faTop.k === 'mp') ? 'supercharged' : (_aRes ? _aRes.vigor : cfg.vigor);   // 首动MP技(MP≥3) → 超一击(+30%)
       return { p, vigor, mp, mp0, skRows, b: charBonus(p.id, vigor, cbOpts(vigor), meta), pc: pilotCritInfo(un.id, p.id, meta, cbOpts(vigor)) };
     };
     const bestFor = (roleFilter, rarFilter) => {
@@ -4270,9 +4391,15 @@ function buildRanking(f, cfg, opts = {}) {
       const wsub = ws.filter(w => (WATTR[w.attack_attr] || ['melee']).includes(a));
       if (!wsub.length) continue;
       /* 帕累托前沿: 伤害对(cAtk,增伤,暴击)单调↑ → 剪除被支配者后精确比较 */
+      const awkFloor = P.passive ? unitAwakenFloor(un.id) : 0;
       const arr = sub.map(x => {
         const fa = first ? firstActOfRows(x.skRows, [a], fdth, x.mp0) : null;   // 首动技: 值增幅按该属性
-        return { x, fa, cAtk: Math.floor(pStat(x.p, a, P.pSpU) * (1 + ((x.b[a] || 0) + (fa && fa.k === 'stat' ? fa.v : 0)) / 100)) };
+        const baseStat = pStat(x.p, a, P.pSpU);
+        const _pct = (x.b[a] || 0) + (fa && fa.k === 'stat' ? fa.v : 0);
+        const cAtk = (a === 'awaken' && awkFloor > baseStat)
+          ? (awkFloor + Math.floor(baseStat * _pct / 100))
+          : Math.floor(baseStat * (1 + _pct / 100));
+        return { x, fa, cAtk };
       });
       arr.sort((m, n) => n.cAtk - m.cAtk);
       const front = [];
@@ -4311,15 +4438,20 @@ function buildRanking(f, cfg, opts = {}) {
           const vigor = it.x.vigor;
           const uPct = uPctOf(vigor, it.x.p.id);   // 机体技能独立开关(opts.uSk)
           const uAtk = Math.floor(uBase * (1 + (uPct + shipPct + bAtk + allPct + (it.x.b.atk || 0)) / 100)) + shipFlat;
-          const rate = Math.min(100, (w.crit_rate || 0) + it.x.pc.rate);
+          let faCritRate = 0, faCritGuar = false;
+          if (first && it.fa && it.fa.k === 'crit') {
+            for (const x2 of charCritSkillOf(it.x.p.id, P.pSpU)) { if (x2.tt === 12) faCritRate += x2.v || 0; else if (x2.tt === 94) faCritGuar = true; }
+          }
+          const rate = Math.min(100, (w.crit_rate || 0) + it.x.pc.rate + faCritRate);
           const _wi = wInfoOf(w);
           const w94 = _wi.w94;   // 武器必暴(trait94)
-          const forceCrit = it.x.pc.guar || w94 || rate >= 100;   // 暴击率100%/必暴: 无视暴击开关按暴击计算
-          const critOn = (cfg.crit || forceCrit) && (it.x.pc.guar || w94 || rate > 0);
+          const forceCrit = it.x.pc.guar || faCritGuar || w94 || rate >= 100;   // 暴击率100%/必暴: 无视暴击开关按暴击计算
+          const skillCritHit = !!(opts.critSkill && (it.x.pc.hasSkillCrit || faCritGuar || faCritRate > 0));   // 「暴击技必暴」: 驾驶员有暴击类技能/被动时假设必暴
+          const critOn = (cfg.crit || forceCrit || skillCritHit) && (it.x.pc.guar || faCritGuar || w94 || rate > 0);
           const eeT = it.x.b.dmg + (it.fa && it.fa.k === 'burst' ? it.fa.v : 0) + ultDmgPct(un) + (P.uSk ? unitSkillDmgPct(un.id, it.x.p.id, meta) : 0);   // 不含气势(引擎内部计)
           const isMapW = w.type === 3;   // MAP 武器无法防御: 无视守备与减伤
           const d = Engine.damageWithWeapon(uAtk, it.cAtk, w, _wi.dmgTraits, 5, tDefW(w), tCdefW(w),
-            { vigor, crit: critOn, ee: eeT, critDmgAdd: critOn ? it.x.pc.cdmg : 0, defReduce: defReduceFor(w), powerAdd: _wi.distPower });
+            { vigor, crit: critOn, ee: eeT, critDmgAdd: critOn ? it.x.pc.cdmg : 0, defReduce: defReduceFor(w), powerAdd: _wi.distPower, powerPctAdd: it.x.b.power || 0 });
           const uw = cfg.terr === 'water' ? uwMult(w) : 100;   // 水中伤害减半/不可用
           const dmgF = uw === 100 ? d.final : Math.floor(d.final * uw / 100);
           try { (state._tpd = state._tpd || {})[un.id + ':' + it.x.p.id] = Math.max(((state._tpd || {})[un.id + ':' + it.x.p.id] || 0), dmgF); } catch (e) {}
@@ -4356,10 +4488,11 @@ function pageRank(v) {
       ${[10000, 20000, 40000].map(v => `<span class="chip" data-td="${v}">${v / 1000}k</span>`).join('')}
     </div>
     <div class="chips"><span class="rowlabel">气势</span>
-      ${[['default', '默认'], ['mid', '无气势'], ['high', '强势'], ['max', '超强势'], ['supercharged', '超一击']].map(([k, l]) => `<span class="chip ${cfg.vigor === k ? 'gold' : ''}" data-vg="${k}">${l}</span>`).join('')}
+      ${[['default', '默认'], ['skill_mp', '技能气势'], ['mid', '无气势'], ['high', '强势'], ['max', '超强势'], ['supercharged', '超一击']].map(([k, l]) => `<span class="chip ${cfg.vigor === k ? 'gold' : ''}" data-vg="${k}">${l}</span>`).join('')}
     </div>
     <div class="chips"><span class="rowlabel">开关</span>
       <span class="chip ${cfg.crit ? 'on' : ''}" id="rc">暴击${cfg.crit ? ' 开' : ' 关'}</span>
+      <span class="chip ${cfg.critSkill ? 'gold' : ''}" id="rcritsk" title="开: 拥有暴击类技能(含主动重爆击增幅/爆击增幅或暴击被动)的机师假设必暴，不混入其他主动增伤技">暴击技必暴${cfg.critSkill ? ' 开' : ''}</span>
       <span class="chip ${cfg.passive ? 'on' : ''}" id="rp">机体被动${cfg.passive ? ' 开' : ' 关'}</span>
       <span class="chip ${cfg.cpassive ? 'on' : ''}" id="rcp">驾驶员被动${cfg.cpassive ? ' 开' : ' 关'}</span>
       <span class="chip ${cfg.skills ? 'gold' : ''}" id="rsk">主动技能${cfg.first ? ' 由首动' : (cfg.skills ? ' 开' : ' 关')}</span>
@@ -4425,15 +4558,34 @@ function pageRank(v) {
       ${f.tags.length ? `<span class="modewrap">${f.mode === 'and' ? '全部命中' : '任一命中'}</span>` : ''}
       <span style="flex:1"></span><span style="font-size:11px;color:var(--dim)" id="rhit">计算中…</span></div>
     <div id="rlist"></div>`;
-  const redraw = () => {
-    const isAuto = cfg.vigor === 'default';      // 默认: 气势按被动MP自动判定
-    const ckey = JSON.stringify([f.tags, f.series, f.mode, f.sp, f.ssp, cfg.targetDef, cfg.targetCharDef, cfg.vigor, cfg.crit, cfg.passive, cfg.cpassive, cfg.skills, cfg.first, cfg.fdth, cfg.ca, cfg.mp, cfg.star, cfg.range, cfg.prole || 0, cfg.prar || 0, cfg.wat || 0, cfg.atk || '', cfg.urole || 0, cfg.rarity || 0, cfg.terr || '', cfg.spU !== false, cfg.s3u !== false, cfg.sspU !== false, cfg.pSpU !== false, state.uSk !== false, state.supAct !== false, state.maxOn ? 1 : 0, state.ultLv || 0, JSON.stringify(state.ultSkill)]);
+  const _rankJobId = (state._rankJob = (state._rankJob || 0) + 1);
+  const redraw = async () => {
+    if (state._rankJob !== _rankJobId || !document.body.contains(v)) return;
+    const isAuto = isAutoVigor(cfg.vigor);      // 默认/技能: 气势按MP自动判定
+    const ckey = JSON.stringify([f.tags, f.series, f.mode, f.sp, f.ssp, cfg.targetDef, cfg.targetCharDef, cfg.vigor, cfg.crit, !!cfg.critSkill, cfg.passive, cfg.cpassive, cfg.skills, cfg.first, cfg.fdth, cfg.ca, cfg.mp, cfg.star, cfg.range, cfg.prole || 0, cfg.prar || 0, cfg.wat || 0, cfg.atk || '', cfg.urole || 0, cfg.rarity || 0, cfg.terr || '', cfg.spU !== false, cfg.s3u !== false, cfg.sspU !== false, cfg.pSpU !== false, state.uSk !== false, state.supAct !== false, state.maxOn ? 1 : 0, state.ultLv || 0, JSON.stringify(state.ultSkill)]);
     let rows;
-    if (state.rankCache && state.rankCache.key === ckey) rows = state.rankCache.rows;
-    else {
-      rows = buildRanking(f, Object.assign({}, cfg, { terr: cfg.terr || null }), { passive: cfg.passive, cpassive: cfg.cpassive, skills: cfg.skills, first: !!cfg.first, fdth: !!cfg.fdth, condAll: !!cfg.ca, autoVigor: isAuto, multiPhase: !!cfg.mp, star: cfg.star, pilotRole: cfg.prole || null, pilotRar: cfg.prar || null, spU: cfg.spU !== false, s3u: cfg.s3u !== false, sspU: cfg.sspU !== false, pSpU: cfg.pSpU !== false, uSk: state.uSk !== false });
+    if (state.rankCache && state.rankCache.key === ckey) {
+      rows = state.rankCache.rows;
+    } else {
+      const rankCfg = Object.assign({}, cfg, { terr: cfg.terr || null });
+      const rankOpts = { passive: cfg.passive, cpassive: cfg.cpassive, skills: cfg.skills, first: !!cfg.first, fdth: !!cfg.fdth, condAll: !!cfg.ca, autoVigor: isAuto, skillMp: cfg.vigor === 'skill_mp', critSkill: !!cfg.critSkill, multiPhase: !!cfg.mp, star: cfg.star, pilotRole: cfg.prole || null, pilotRar: cfg.prar || null, spU: cfg.spU !== false, s3u: cfg.s3u !== false, sspU: cfg.sspU !== false, pSpU: cfg.pSpU !== false, uSk: state.uSk !== false };
+      const uq = unitWhere('unit', { ...f, sp: 0, ssp: 0 });
+      const total = dedupeUnits(q(`SELECT u.* FROM units u ${uq.where} ORDER BY u.id`, uq.args)).length;
+      const SLICE = 40;
+      rows = [];
+      for (let off = 0; off < total; off += SLICE) {
+        if (state._rankJob !== _rankJobId || state.tab !== 'rank' || !document.body.contains(v)) return;
+        const part = buildRanking(f, rankCfg, { ...rankOpts, unitSlice: [off, Math.min(off + SLICE, total)] });
+        if (part && part.length) rows = rows.concat(part);
+        const hEl = $('rhit');
+        if (hEl) hEl.textContent = `计算中 ${Math.min(off + SLICE, total)}/${total} 台…`;
+        await new Promise(r => setTimeout(r, 0));
+      }
+      if (state._rankJob !== _rankJobId || state.tab !== 'rank' || !document.body.contains(v)) return;
+      rows.sort((a, b) => b.dmg - a.dmg);
       state.rankCache = { key: ckey, rows };
     }
+    if (state._rankJob !== _rankJobId || !$('rhit') || !$('rlist')) return;
     $('rhit').textContent = `共 ${fmt(rows.length)} 条 · 取前 100`;
     const flagMap = {};
     q('SELECT weapon_id, flag FROM weapon_flag ORDER BY sort').forEach(f => (flagMap[f.weapon_id] = flagMap[f.weapon_id] || []).push(f.flag));
@@ -4444,14 +4596,15 @@ function pageRank(v) {
           <span class="dmg">${fmt(r.dmg)}</span></div>
           ${r.fa ? `<div style="font-size:9.5px;color:#7df0a8;font-weight:400;text-align:right">${esc(faShort(r.fa))}</div>` : ''}
           <div class="rtagrow"><span class="tagx cond">${isAuto ? (r.mp ? Engine.VIGOR[r.vigor].label : '气势0') : Engine.VIGOR[cfg.vigor].label}</span><span class="tagx cond2">★${r.star}</span><span class="range r${Math.min(r.weapon.range_max, 5)}">${r.weapon.range_min}-${r.weapon.range_max}</span>${r.weapon.type === 3 ? '<span class="range r1">MAP</span>' + (mapAfterMove(r.weapon) ? MAPM_TAG : '') : ''}<span class="wattr a${r.weapon.weapon_attr || 0}">${AATTR[r.weapon.weapon_attr] || ''}</span>${(flagMap[r.weapon.id] || []).map(f => `<span class="wflag">${esc(f)}</span>`).join('')}</div>
-          <div class="rmeta">武器 <b>${esc(r.weapon.name)}</b> · 威力 ${fmt(Engine.weaponPower(r.weapon, 5))}${r.powerPct ? '→<span style="color:#9fd8ff">' + fmt(r.effPower) + '</span>（效果+' + r.powerPct + '%）' : ''}${r.pct ? ' · <span style="color:#9fe8c0">机体被动+' + r.pct + '%</span>' : ''}${r.pdmg ? ' · <span style="color:#9fe8c0">驾驶员增伤+' + r.pdmg + '%</span>' : ''}${r.notice ? ' · <span style="color:#f5c451">条件:' + esc(r.notice) + '</span>' : ''}${r.fa && r.fa.name ? ' · <span style="color:#7df0a8">首动 ' + esc(r.fa.name.replace(/ LV\d+/, '')) + (r.fa.k === 'burst' || r.fa.k === 'stat' ? ' +' + r.fa.v + '%' : '') + (r.fa.k === 'mp' ? ' 超一击' : '') + '</span>' : ''}${r.uwMult != null && r.uwMult < 100 ? ' · <span style="color:#ff9f43">' + (r.uwMult === 0 ? '水中不可用' : '水中伤害减半') + '</span>' : ''}<br>驾驶员 <b>${esc(r.pilot.name)}</b>${supCountsBadge(supCountsOf(r.pilot.id, r.unitId, r.vigor, cfg.ca, cfg.pSpU !== false))}（${STATNAME[r.stat]} ${r.pilot.v}${r.pstat ? ' 含被动+' + r.pstat + '%' : ''}${r.fa && r.fa.k === 'stat' ? '·首动+' + r.fa.v + '%' : ''}）${r.forceCrit ? ' · <span style="color:#7df0a8;font-weight:700">必暴</span>' : (cfg.crit ? (r.canCrit ? ' · <span style="color:#7df0a8">可暴击' + (r.critRate ? ' ' + r.critRate + '%' : '') + '</span>' : ' · <span style="color:#ff9f43">无暴击能力</span>') : '')}</div></div>
+          <div class="rmeta">武器 <b>${esc(r.weapon.name)}</b> · 威力 ${fmt(Engine.weaponPower(r.weapon, 5))}${r.powerPct ? '→<span style="color:#9fd8ff">' + fmt(r.effPower) + '</span>（效果+' + r.powerPct + '%）' : ''}${r.pct ? ' · <span style="color:#9fe8c0">机体被动+' + r.pct + '%</span>' : ''}${r.pdmg ? ' · <span style="color:#9fe8c0">驾驶员增伤+' + r.pdmg + '%</span>' : ''}${r.notice ? ' · <span style="color:#f5c451">条件:' + esc(r.notice) + '</span>' : ''}${r.fa && r.fa.name ? ' · <span style="color:#7df0a8">首动 ' + esc(r.fa.name.replace(/ LV\d+/, '')) + (r.fa.k === 'burst' || r.fa.k === 'stat' ? ' +' + r.fa.v + '%' : '') + (r.fa.k === 'mp' ? ' 超一击' : '') + '</span>' : ''}${r.uwMult != null && r.uwMult < 100 ? ' · <span style="color:#ff9f43">' + (r.uwMult === 0 ? '水中不可用' : '水中伤害减半') + '</span>' : ''}<br>驾驶员 <b>${esc(r.pilot.name)}</b>${supCountsBadge(supCountsOf(r.pilot.id, r.unitId, r.vigor, cfg.ca, cfg.pSpU !== false))}（${STATNAME[r.stat]} ${r.pilot.v}${r.pstat ? ' 含被动+' + r.pstat + '%' : ''}${r.fa && r.fa.k === 'stat' ? '·首动+' + r.fa.v + '%' : ''}）${r.forceCrit ? ' · <span style="color:#7df0a8;font-weight:700">必暴</span>' : ((cfg.crit || (cfg.critSkill && r.critOn)) ? (r.canCrit ? ' · <span style="color:#7df0a8">' + (cfg.critSkill && r.critOn ? '暴击技' : '可暴击') + (r.critRate ? ' ' + r.critRate + '%' : '') + '</span>' : ' · <span style="color:#ff9f43">无暴击能力</span>') : '')}</div></div>
         </div>`).join('');
     $('rlist').querySelectorAll('.rrow').forEach(el => el.onclick = () => { const u = q1('SELECT name FROM units WHERE id=?', [+el.dataset.id]); push({ page: 'unit', title: u.name, id: +el.dataset.id }); });
   };
   v.querySelectorAll('[data-td]').forEach(el => el.onclick = () => { cfg.targetDef = +el.dataset.td; pageRank(v); });
   $('rap').onclick = () => { cfg.targetDef = +$('tdef').value || 0; cfg.targetCharDef = +$('tcdef').value || 0; pageRank(v); };
   v.querySelectorAll('[data-vg]').forEach(el => el.onclick = () => { cfg.vigor = el.dataset.vg; pageRank(v); });
-  $('rc').onclick = () => { cfg.crit = !cfg.crit; pageRank(v); };
+  $('rc').onclick = () => { cfg.crit = !cfg.crit; if (cfg.crit) cfg.critSkill = false; pageRank(v); };
+  if ($('rcritsk')) $('rcritsk').onclick = () => { cfg.critSkill = !cfg.critSkill; if (cfg.critSkill) cfg.crit = false; pageRank(v); };
   if ($('rs3')) $('rs3').onclick = () => { cfg.s3u = !(cfg.s3u !== false); if (!(cfg.s3u !== false)) cfg.sspU = false; pageRank(v); };
   if ($('rspu')) $('rspu').onclick = () => { cfg.spU = !(cfg.spU !== false); if (!(cfg.spU !== false)) cfg.sspU = false; pageRank(v); };
   if ($('rpspu')) $('rpspu').onclick = () => { cfg.pSpU = !(cfg.pSpU !== false); pageRank(v); };
@@ -4701,12 +4854,18 @@ function refreshTeamCache(t, f, onProgress) {
     try { if (state.tab === 'team' || state.tab === 'calc') render(); } catch (e) {}
     state._rankPct = 0; setUpdBtn();
   };
-  const _run = () => teamRankParallel(t, f, onProgress);
+  const _onProg = (done, total) => {
+    try { const el = document.getElementById('updprog'); if (el) el.textContent = `计算中 ${done}/${total}…`; } catch (e) {}
+    state._rankPct = Math.round(done * 100 / (total || 1)); setUpdBtn();
+    if (onProgress) onProgress(done, total);
+  };
+  const _run = () => teamRankParallel(t, f, _onProg);
   const _mark = (mode) => { state._rankPerf = { ms: Math.round(performance.now() - _t0), mode }; };
   updLog('派发任务(' + _mode0 + ')');
   return Promise.resolve(_ready).then(_run).then(G => {
     _mark(_mode0); updLog('完成 ' + (state._rankPerf.ms/1000).toFixed(1) + 's');
     state.teamCache = { key, G, sig };
+    saveTeamCache(key, sig, G);
     state.teamForce = false; state.teamDirty = false; state.calcDirty = false;
     finish(true);
   }).catch(err => {
@@ -4714,61 +4873,74 @@ function refreshTeamCache(t, f, onProgress) {
     /* 设备内存不足时多线程会被系统杀掉 → 先退到「1 个 Worker」重试(比重算快得多) */
     try { (window.__pool || []).forEach(w => { try { w.terminate(); } catch (e) {} }); } catch (e) {}
     window.__pool = []; window.__poolReady = null;   // 释放后只保留 1 个实例
-    return teamRankParallel(t, f, onProgress, 1).then(G => {
+    return teamRankParallel(t, f, _onProg, 1).then(G => {
       _mark('1线程重试');
       state.teamCache = { key, G, sig };
+      saveTeamCache(key, sig, G);
       state.teamForce = false; state.teamDirty = false; state.calcDirty = false;
       finish(true);
     }).catch(err2 => {
-      console.error('1-worker retry failed, fallback to sync', err2); updLog('1线程也失败→单线程兜底');
-      try {
-        updLog('单线程兜底(K=120)');
-        const G2 = teamRankSync(t, f, 120);   // 兜底用小池, 设备上从 ~90s 降到 ~30s 量级
-        _mark('单线程兜底');
+      console.error('1-worker retry failed, fallback to chunked', err2); updLog('Worker失败→分片计算');
+      try { (window.__pool || []).forEach(w => { try { w.terminate(); } catch (e) {} }); } catch (e) {}
+      window.__pool = []; window.__poolReady = null;
+      state.workersOk = false;
+      const K = (state.teamPoolK === undefined ? 300 : state.teamPoolK) || 300;
+      return teamRankChunked(t, f, _onProg, K).then(G2 => {
+        _mark('主线程分片(K=' + K + ')');
         state.teamCache = { key, G: G2, sig };
+        saveTeamCache(key, sig, G2);
         state.teamForce = false; state.teamDirty = false; state.calcDirty = false;
         finish(true);
-      } catch (e3) {
-        console.error('sync fallback failed', e3);
+      }).catch(e3 => {
+        console.error('chunked fallback failed', e3);
         state.teamForce = true; state.teamDirty = true;
         finish(false);
-      }
+      });
     });
   });
 }
 function startTeamRefresh() {
-  if (state._parRunning && state._parSince && Date.now() - state._parSince > 3000 && !state._parTask) {
+  if (state._parRunning && state._parSince && Date.now() - state._parSince > 90000 && !state._parTask) {
     state._parRunning = false; state._parSince = 0;   // 残留标记: 放开
   }
-  if (typeof Worker === 'undefined' || state.workersOk === false) {   // Worker 不可用: 主线程分片(带进度, 不 OOM)
+  if (state._parRunning) return;
+  const runChunked = () => {
     const t = state.team, f = filt('team');
     const key = teamCacheKey(f, t), sig = teamSigNow(t);
     const t0 = performance.now();
-    if (state._parRunning) return;   // 已在算
     state._parRunning = true; state._parSince = Date.now(); state._parTask = true;
     updLog('主线程分片计算');
-    /* 候选池 K 必须保持 300: 实测 K=120 会改变 TOP10(K=120 时 Z高达(EX) 掉出榜单), K=300 与全量完全一致 */
     const K = (state.teamPoolK === undefined ? 300 : state.teamPoolK) || 300;
     teamRankChunked(t, f, (done, total) => {
       try { const el = document.getElementById('updprog'); if (el) el.textContent = `计算中 ${done}/${total} 台…`; } catch (e) {}
       state._rankPct = Math.round(done * 100 / total); setUpdBtn();
     }, K).then(G => {
       state.teamCache = { key, G, sig };
+      saveTeamCache(key, sig, G);
       state.teamForce = false; state.teamDirty = false; state.calcDirty = false;
       state._rankPerf = { ms: Math.round(performance.now() - t0), mode: '主线程分片(K=' + K + ')' };
       updLog('完成 ' + (state._rankPerf.ms / 1000).toFixed(1) + 's(分片)');
     }).catch(e => { updLog('分片失败:' + String(e && e.message || e).slice(0, 30)); })
-      .finally(() => { state._parRunning = false; state._parTask = false; state._parSince = 0; notifyRankChange(); try { render(); } catch (e) {} });
+      .finally(() => { state._parRunning = false; state._parTask = false; state._parSince = 0; state._rankPct = 0; setUpdBtn(); notifyRankChange(); try { if (state.tab === 'team' || state.tab === 'calc') render(); } catch (e) {} });
+  };
+  if (typeof Worker === 'undefined' || state.workersOk === false) {
+    runChunked();
     return;
   }
-  if (state._parRunning) {   // 确实有任务在跑: 等它结束后补一次
-    setTimeout(() => { if (!state._parRunning) startTeamRefresh(); }, 1200);
+  if (state.workersOk === undefined) {
+    state._parRunning = true; state._parSince = Date.now();
+    setUpdBtn();
+    probeWorkers().then(() => {
+      state._parRunning = false; state._parSince = 0;
+      if (state.workersOk === false) runChunked();
+      else refreshTeamCache(state.team, filt('team'));
+    });
     return;
   }
   refreshTeamCache(state.team, filt('team'));
 }
 
-/* 主线程分片计算(不依赖 Worker): 每片 60 台机体, 片间让出主线程, 进度可见, 不会 OOM */
+/* 主线程分片计算(不依赖 Worker): 每片 30 台机体, 片间让出主线程, 进度可见, 不会 OOM */
 async function teamRankChunked(t, f, onProgress, poolK) {
   const { cfg, opts } = teamRankArgs(t, f);
   if (poolK) opts.poolK = poolK;
@@ -4777,7 +4949,7 @@ async function teamRankChunked(t, f, onProgress, poolK) {
   let all = dedupeUnits(q(`SELECT u.* FROM units u ${u.where} ORDER BY u.id`, u.args));
   if (pool) all = all.filter(x => pool.has(x.id));
   const total = all.length || 1;
-  const SLICE = 60;
+  const SLICE = 30;
   const merged = { main: [], sup: [], def: [] };
   for (let off = 0; off < total; off += SLICE) {
     const G = buildRanking(f, cfg, { ...opts, unitSlice: [off, Math.min(off + SLICE, total)] });
@@ -4819,7 +4991,12 @@ async function teamRankParallel(t, f, onProgress, threadsOverride) {
   /* 常驻 Worker 池: 首次会加载数据库(较慢), 之后「更新排名」直接复用, 不再重复加载 */
   if (!window.__pool) window.__pool = [];
   const workers = [];
-  while (window.__pool.length < Math.min(N, slices.length)) { const w = new Worker('worker.js'); w.onerror = e2 => { try { updLog('Worker错误:' + String((e2 && e2.message) || e2).slice(0, 40)); } catch (x) {} }; window.__pool.push(w); }
+  while (window.__pool.length < Math.min(N, slices.length)) {
+    const w = new Worker('worker.js');
+    w.onerror = e2 => { try { updLog('Worker错误:' + String((e2 && e2.message) || e2).slice(0, 40)); } catch (x) {} };
+    if (window.__dbBytes) { try { w.postMessage({ type: 'db', bytes: window.__dbBytes, sql: window.__patchSql || '' }); } catch (e) {} }
+    window.__pool.push(w);
+  }
   for (let i = 0; i < Math.min(N, slices.length); i++) workers.push(window.__pool[i]);
   const payloadBase = { t: JSON.parse(JSON.stringify(t)), zoom: JSON.parse(JSON.stringify(state.zoom)), f,
     uSk: state.uSk, supAct: state.supAct, maxOn: state.maxOn, ultLv: state.ultLv, ultSkill: state.ultSkill || {} };
@@ -4893,8 +5070,8 @@ function markRankDirty() { state.teamDirty = true; state.calcDirty = true; }   /
 function rankThreads() {
   const hc = navigator.hardwareConcurrency || 2;
   const dm = navigator.deviceMemory || 0;   // 单位 GB, Chrome/WebView 支持
-  /* 每个 Worker 都要独立实例化一份 sql.js WASM + 68MB 数据库, 手机很容易 OOM(报 Wasm Out of memory) */
-  const cap = (dm && dm <= 4) ? 1 : 4;
+  /* 每个 Worker 都要独立实例化一份 sql.js WASM + 80MB 数据库, 保守限制上限避免 OOM/假死 */
+  const cap = (dm && dm <= 4) ? 1 : 2;
   return Math.max(1, Math.min(cap, hc));
 }
 async function probeWorkers() {
@@ -4902,7 +5079,7 @@ async function probeWorkers() {
   try {
     const w = new Worker('worker.js');
     const ok = await new Promise(res => {
-      const to = setTimeout(() => res(false), 6000);
+      const to = setTimeout(() => res(false), 10000);
       w.onmessage = e => { if ((e.data || {}).type === 'warmed') { clearTimeout(to); res(true); } };
       w.onerror = () => { clearTimeout(to); res(false); };
       try { if (window.__dbBytes) w.postMessage({ type: 'db', bytes: window.__dbBytes, sql: window.__patchSql || '' }); } catch (e) {}
@@ -4936,7 +5113,7 @@ function rankDirtyNow() {
 }
 function syncCalcSwitches() {
   const c2 = state.calc, t2 = state.team;
-  c2.first = !!t2.first; c2.skills = !!t2.skills; c2.ca = t2.ca !== false; c2.mp = !!t2.mp; c2.fdth = !!t2.fdth; c2.crit = !!t2.crit;
+  c2.first = !!t2.first; c2.skills = !!t2.skills; c2.ca = t2.ca !== false; c2.mp = !!t2.mp; c2.fdth = !!t2.fdth; c2.crit = !!t2.crit; c2.critSkill = !!t2.critSkill;
 }
 
 /* 组队排名缓存键(与页面渲染共用同一份定义, 供「计算页点更新也刷新组队」使用) */
@@ -4986,7 +5163,7 @@ function teamCacheKey(f, t) {
       'v186',   // 口径版本: 射程筛选下沉到 机体×驾驶员×武器 内层(0.111)
       _fk(f), _fk(filt('teamp')),
       !!t.skills, !!t.first, !!t.fdth, !!t.cbOn, (t.cbuff && t.cbuff.tags) ? [t.cbuff.tags, t.cbuff.tagIds || [], t.cbuff.seriesIds || [], t.cbuff.mode || 'and', t.cbuff.pct] : null, t.shipStar ?? 0, t.range ?? 'all', t.vigor || 'default', t.ca !== false, t.mp !== false,
-      !!t.crit,   // 暴击口径(0.121+): 影响伤害, 必须入缓存键
+      !!t.crit, !!t.critSkill,   // 暴击口径(0.121+): 影响伤害, 必须入缓存键
       !!t.guard, !!t.sdef,   // 选择防御(姿态-40%/盾-20%)·支援防御(-40%+技能防御) — 影响 targetDef/defReduce, 必须入缓存键(曾漏→开关不生效)
       t.prole ?? null, t.terr || '', !!t.terrO, t.buffs || null, t.sdefMode || '2', t.tdef ?? 10000, t.tcdef ?? 750, t.defup ?? 0, t.tAtk ?? 0, t.tDef ?? 0, t.tHp ?? 0, t.atkup ?? 0, t.oDef ?? 0, t.oHp ?? 0,
       t.s3u !== false, t.spU !== false, t.sspU !== false, t.pSpU !== false, t.star ?? 3, t.rar ?? null, t.urole ?? null,
@@ -4995,7 +5172,7 @@ function teamCacheKey(f, t) {
 
 function teamSigNow(t) {
   return JSON.stringify([t.dunit ?? null, t.dchar ?? null, !!t.guard, !!t.sdef, t.tdef ?? 10000, t.tcdef ?? 750, t.defup ?? 0,
-    t.tAtk ?? 0, t.tDef ?? 0, t.tHp ?? 0, t.atkup ?? 0, t.oDef ?? 0, t.oHp ?? 0, !!t.first, !!t.skills, !!t.crit, t.vigor || 'default', t.range ?? null]);
+    t.tAtk ?? 0, t.tDef ?? 0, t.tHp ?? 0, t.atkup ?? 0, t.oDef ?? 0, t.oHp ?? 0, !!t.first, !!t.skills, !!t.crit, !!t.critSkill, t.vigor || 'default', t.range ?? null]);
 }
 function teamRankArgs(t0, f, extra) {
   /* 入参归一化: Worker 收到的是纯数据, 可能缺省字段 → 用与页面一致的默认值补齐 */
@@ -5004,7 +5181,7 @@ function teamRankArgs(t0, f, extra) {
     s3u: true, spU: true, sspU: true, pSpU: true, prole: null, prar: null, rar: null, urole: null, wat: null, atk: null, terr: '', terrO: false,
     cbOn: false, cbuff: null, suppId: null, shipStar: 0, dunit: null, dchar: null, guard: false, sdef: false }, t0 || {});
   const X = extra || {};
-  const isAuto = t.vigor === 'default';
+  const isAuto = isAutoVigor(t.vigor);
   const pfT = filt('teamp');
   const pfN = ((pfT.tags || []).length || (pfT.series || []).length) ? pilotFilterOf(pfT) : null;
   const du = effUnit(t.dunit ? q1('SELECT * FROM units WHERE id=?', [t.dunit]) : null);
@@ -5041,7 +5218,7 @@ function teamRankArgs(t0, f, extra) {
   const tcDefUse = dInfo ? (dInfo.cdef1 || 750) : (t.tcdef ?? 750);
   const cfg = { targetDef: tDefUse, targetCharDef: tcDefUse, vigor: isAuto ? 'mid' : t.vigor, crit: !!t.crit, range: t.range, rarity: t.rar || [], urole: t.urole || null, wat: t.wat || null, atk: t.atk || null, terr: t.terr || null, terrO: !!t.terrO };
   _rgVigor = isAuto ? 'supercharged' : (cfg.vigor || 'default');   // 组队页: 自动气势按可达最高(超一击)判定射程被动
-  const opts = { passive: true, cpassive: true, skills: !!t.skills, first: !!t.first, fdth: !!t.fdth, condAll: !!t.ca, autoVigor: isAuto, multiPhase: !!t.mp, ship, teamBuffs: selAll, allPct: t.atkup || 0, defReduce,
+  const opts = { passive: true, cpassive: true, skills: !!t.skills, first: !!t.first, fdth: !!t.fdth, condAll: !!t.ca, autoVigor: isAuto, skillMp: t.vigor === 'skill_mp', critSkill: !!t.critSkill, multiPhase: !!t.mp, ship, teamBuffs: selAll, allPct: t.atkup || 0, defReduce,
     star: t.star ?? 3, spU: t.spU !== false, s3u: t.s3u !== false, sspU: t.sspU !== false, pSpU: t.pSpU !== false, pilotRar: t.prar || [],
     enemyMeta: du ? { ...metaOf(du.id), ctags: (dch && charMetaAll()[dch.id]) ? charMetaAll()[dch.id].tags : null } : null,
     defReduceFn: function (meta, w) {
@@ -5149,7 +5326,7 @@ function pageTeam(v) {
     </div>
     <div class="chips"><span class="hint" style="align-self:center;font-size:10px">ULT固定★0 · SSR及以下按★3 · SSP武器仅在SSP开时参与</span></div>
     <div class="chips"><span class="rowlabel">气势</span>
-      ${[['default', '默认·按MP'], ['mid', '无气势'], ['high', '强势'], ['max', '超强势'], ['supercharged', '超一击']].map(([k, l]) => `<span class="chip ${t.vigor === k ? 'gold' : ''}" data-tvg="${k}">${l}</span>`).join('')}
+      ${[['default', '默认·按MP'], ['skill_mp', '技能气势'], ['mid', '无气势'], ['high', '强势'], ['max', '超强势'], ['supercharged', '超一击']].map(([k, l]) => `<span class="chip ${t.vigor === k ? 'gold' : ''}" data-tvg="${k}">${l}</span>`).join('')}
     </div>
     <div class="chips"><span class="rowlabel">开关</span>
       <span class="chip ${t.ca ? 'gold' : ''}" id="tca" title="开: 假设 HP/标签/战意等条件被动满足(支援攻击/支援反击/反击另有开关); 关: 按第一击(满HP/满EN)如实判定——HP/EN阈值与目标标签条件照常判定, 距离/回合/地形等不可判条件不计">条件</span>
@@ -5157,10 +5334,11 @@ function pageTeam(v) {
       <span class="chip ${state.maxOn ? 'gold' : ''}" id="tmax" title="开: 条件型叠层被动按最高N%满层; 关: 条件被动按1层; 首动攻击次数型恒0层">max${state.maxOn ? '+ ' : '1'}</span>
       <span class="chip ${state.uSk !== false ? 'gold' : ''}" id="tusk" title="机体技能(单位技能)是否计入伤害 — 独立于驾驶员主动技能">机技</span>
       <span class="chip ${t.crit ? 'gold' : ''}" id="tcrit" title="按暴击计算(与排行「暴击」同口径)：必暴/100%暴击必计；其他驾驶员按暴击率>0计暴击，不计暴击率期望。关=完全不计暴击(旧行为)">暴击</span>
+      <span class="chip ${t.critSkill ? 'gold' : ''}" id="tcritsk" title="开: 拥有暴击类技能(含主动重爆击增幅/爆击增幅或暴击被动)的机师假设必暴，不混入其他主动增伤技">暴击技必暴</span>
       <span class="chip ${state.ultLv ? 'gold' : ''}" id="turd" title="ULT改造: 0/50/100级; ≥50解锁ULT武器, 100解锁三选一能力">ULT</span>
       <span class="chip ${t.mp ? 'gold' : ''}" id="tmp" ${(t.first || !t.skills) ? 'style="opacity:.45"' : ''} title="${(t.first || !t.skills) ? '第一击/首动模式下不可开启(多阶段增益=超一击EX赋予; 切「全技能」后可开)' : '多阶段增益: 超一击时EX1/EX2赋予'}">多段</span>
     </div>
-    <div class="subnote" style="text-align:left;line-height:1.6">${wrapPunct("气势「默认」按被动MP自动判定：≥4 强势 · ≥8 超强势 · ≥12 超一击（第一击=驾驶员/机体被动；全技能=再+主动技能）；固定气势时被动战意条件按所选气势判定")}</div>
+    <div class="subnote" style="text-align:left;line-height:1.6">${wrapPunct("气势「默认」按被动MP自动判定：≥4 强势 · ≥8 超强势 · ≥12 超一击（第一击=驾驶员/机体被动；全技能=再+主动技能）；「技能气势」有主动MP提升技能直接按超一击，无则按原MP；固定气势时被动战意条件按所选气势判定")}</div>
         <div class="hint" id="updlog" style="color:var(--dim);font-size:10px;margin:2px 0 4px">${state._updLog && state._updLog.length ? '更新记录：' + esc(state._updLog.join(' | ')) : ''}</div>
     ${state._rankPerf && state._rankPerf.ms ? `<div class="hint" style="color:var(--dim);margin:2px 0 4px">上次更新：${(state._rankPerf.ms/1000).toFixed(1)}s（${esc(state._rankPerf.mode)}）</div>` : ''}
     ${(state.teamCache && state.teamCache.sig !== teamSigNow(t)) ? '<div class="hint" style="color:#ff9f43;margin:2px 0 6px">设置已改动，下方仍是上次结果 —— 点标题栏「⟳ 更新」重新计算</div>' : ''}
@@ -5243,7 +5421,7 @@ function pageTeam(v) {
       ${selBuffs.map(g => `<span class="tchip2" data-bdel="${esc(g.key)}">${esc(g.tags.join('·'))} 攻+${g.atk}${g.def ? ' 防+' + g.def : ''} <i>×</i></span>`).join('')}</div>` : ''}
     <div id="tarea"></div>`;
   const redraw = () => {
-    const isAuto = t.vigor === 'default';
+    const isAuto = isAutoVigor(t.vigor);
     const pfT = filt('teamp');                       // 驾驶员标签/系列筛选: 作用于全部排行榜的驾驶员候选池
     const pfN = ((pfT.tags || []).length || (pfT.series || []).length) ? pilotFilterOf(pfT) : null;
     /* 一次计算三份驾驶员口径: main=所选类型, sup=仅支援型, def=仅防御型 */
@@ -5276,17 +5454,13 @@ function pageTeam(v) {
         state.teamForce = true;
         startTeamRefresh();
       }
-      G = (state.teamCache && state.teamCache.G) || { main: [], sup: [], def: [] };
-      if (!state.teamCache) {   // 还没算过: 给出占位
+      if (!state.teamCache) {   // 还没算过: 给出占位并等待异步计算完成回调 render()
         const a0 = $('tarea');
-        if (a0) a0.innerHTML = `<div class="card" style="padding:10px 12px"><h4>计算中…</h4><div class="hint" id="updprog">正在计算组队排名…</div></div>`;
+        if (a0) a0.innerHTML = `<div class="card" style="padding:10px 12px"><h4>计算中…</h4><div class="hint" id="updprog">正在后台计算组队排名，可自由切换其他页面…</div></div>`;
+        return;
       }
-      const _args = teamRankArgs(t, f);
-      G = buildRanking(f, _args.cfg, _args.opts);
+      G = state.teamCache.G;
       try { state._lastRankArgs = { filt: f, cfg: { targetDef: tDefUse, targetCharDef: tcDefUse, vigor: isAuto ? 'mid' : t.vigor, crit: !!t.crit, range: t.range, rarity: t.rar || [], urole: t.urole || null, wat: t.wat || null, atk: t.atk || null, terr: t.terr || null, terrO: !!t.terrO } }; } catch (e) {}
-      state.teamForce = false; state.teamDirty = false;
-      state.teamCache = { key: _gkey, G, sig: teamSigNow(t) };
-      saveTeamCache(state.teamCache.key, state.teamCache.sig, G);
     }
     const atk = G.main.filter(r => r.unit.role === 1).slice(0, 10);
     const sup3 = G.sup.filter(r => r.unit.role === 3).slice(0, 10);         // 支援型机体 × 仅支援型驾驶员(前10)
@@ -5457,14 +5631,24 @@ function pageTeam(v) {
         const faT = faRowsT ? firstActOfRows(faRowsT, attrs, t.fdth, mpT0) : null;
         const statAdd = (faT && faT.k === 'stat') ? faT.v : 0;
         let cAtkT = 0;
-        if (t.dchar) { cAtkT = attrs.reduce((m, a) => Math.max(m, Math.floor(pStat(dch, a, t.pSpU) * (1 + ((bT[a] || 0) + (faT && faT.k === 'stat' && faT.stat === a ? statAdd : 0)) / 100))), 0); }
+        if (t.dchar) {
+          const _awkFloorT = unitAwakenFloor(du.id);
+          cAtkT = attrs.reduce((m, a) => {
+            const baseStat = pStat(dch, a, t.pSpU);
+            const _pct = (bT[a] || 0) + (faT && faT.k === 'stat' && faT.stat === a ? statAdd : 0);
+            const val = (a === 'awaken' && _awkFloorT > baseStat)
+              ? (_awkFloorT + Math.floor(baseStat * _pct / 100))
+              : Math.floor(baseStat * (1 + _pct / 100));
+            return Math.max(m, val);
+          }, 0);
+        }
         const uAtkT = Math.floor(uBaseT * (1 + (unitPassiveAtkPct(du.id, vgT, t.ca, metaDefX, sspOnT, !!t.first) + (state.uSk !== false ? unitSkillAtkPct(du.id, t.dchar, metaT) : 0) + (bT.atk || 0) + (t.tAtk || 0) + (t.defup || 0)) / 100));   // 目标攻击/全能力: 对反击生效; 「对XX(我方防御机+机师)」条件按标签匹配
         const pcT = pilotCritInfo(du.id, t.dchar, metaT, { passive: true, cpassive: true, skills: skillsOn, condAll: !!t.ca, vigor: vgT, multiPhase: !!(t.mp && !t.first), pSpU: t.pSpU !== false, ussp: sspOnT });
         const w94T = wTraitsOf(w.id, null, true).some(x => x.trait_type === 94);
         const rateT = Math.min(100, (w.crit_rate || 0) + pcT.rate);
         const critOn = (pcT.guar || w94T || rateT >= 100) && (pcT.guar || w94T || rateT > 0);
         const eeT = bT.dmg + (faT && faT.k === 'burst' ? faT.v : 0) + ultDmgPct(du) + (state.uSk !== false ? unitSkillDmgPct(du.id, t.dchar, metaT) : 0);
-        const d = Engine.damageWithWeapon(uAtkT, cAtkT, w, wTraitsOf(w, metaDefX, t.ca), 5, defD, cdefD, { vigor: vgT, crit: critOn, ee: eeT, defReduce: (w.type === 3 ? (dSkillD.redPct || 0) + xD('redPct') : defReduceD) });
+        const d = Engine.damageWithWeapon(uAtkT, cAtkT, w, wTraitsOf(w, metaDefX, t.ca), 5, defD, cdefD, { vigor: vgT, crit: critOn, ee: eeT, defReduce: (w.type === 3 ? (dSkillD.redPct || 0) + xD('redPct') : defReduceD), powerPctAdd: bT.power || 0 });
         const uw = t.terr === 'water' ? uwMult(w) : 100;
         const dm = uw === 100 ? d.final : Math.floor(d.final * uw / 100);
         if (dm > best) best = dm;
@@ -5643,7 +5827,8 @@ function pageTeam(v) {
   $('tsupact').onclick = () => { state.supAct = !(state.supAct !== false); pageTeam(v); };
   $('tmax').onclick = () => { state.maxOn = !state.maxOn; pageTeam(v); };
   if ($('tusk')) $('tusk').onclick = () => { state.uSk = !(state.uSk !== false); pageTeam(v); };
-  if ($('tcrit')) $('tcrit').onclick = () => { state.team.crit = !state.team.crit; pageTeam(v); };
+  if ($('tcrit')) $('tcrit').onclick = () => { state.team.crit = !state.team.crit; if (state.team.crit) state.team.critSkill = false; syncCalcSwitches(); markRankDirty(); pageTeam(v); };
+  if ($('tcritsk')) $('tcritsk').onclick = () => { state.team.critSkill = !state.team.critSkill; if (state.team.critSkill) state.team.crit = false; syncCalcSwitches(); markRankDirty(); pageTeam(v); };
   if ($('turd')) $('turd').onclick = () => openUltSheet();
   $('tmp').onclick = () => { if (t.first || !t.skills) return; t.mp = !t.mp; syncCalcSwitches(); markRankDirty(); pageTeam(v); };   // 第一击/首动模式下不可开
   v.querySelectorAll('[data-bdel]').forEach(el => el.onclick = (ev) => { ev.stopPropagation(); t.buffs = t.buffs.filter(k => k !== el.dataset.bdel); pageTeam(v); });
@@ -7168,17 +7353,10 @@ if (typeof document !== 'undefined') window.__appBack = () => {
     log('就绪');
     loadState();                         // 还原上次的输入/开关(减少重复计算)
     $('splash').style.display = 'none';
-    setTimeout(() => { probeWorkers().then(() => { if (state.workersOk !== false) warmWorkers(); }); }, 1200);   // 先探测 Worker, 可用才预热
     $('app').style.visibility = 'visible';
     render();
-    /* 空闲预热(一次性, 自动化环境跳过避免测试时序): 离屏渲染 组队/排行 → 填结果缓存, 使首次点击秒开 */
-    const _prewarm = () => {
-      const warm = fn => { try { const off = document.createElement('div'); off.style.display = 'none'; document.body.appendChild(off); fn(off); setTimeout(() => off.remove(), 4000); } catch (e) { console.warn('prewarm', e); } };
-      if (state.tab !== 'team') warm(pageTeam);
-      if (state.tab !== 'rank') warm(pageRank);
-    };
-    window.__prewarm = _prewarm;
-    if (!navigator.webdriver) setTimeout(() => { if (!state._preWarm) { state._preWarm = 1; _prewarm(); } }, 2600);
+    /* 按需计算: 不在启动时自动预热 Worker 池和离屏同步渲染排行/组队, 避免启动 3 秒后主线程卡死与内存暴涨 */
+    window.__prewarm = () => {};
   } catch (e) {
     log('启动失败: ' + e.message);
     console.error(e);

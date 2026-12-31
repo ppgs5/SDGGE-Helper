@@ -8,8 +8,8 @@ android {
         applicationId "com.ggen.helper"
         minSdk 24
         targetSdk 34
-        versionCode 126
-        versionName "0.126"
+        versionCode 127
+        versionName "0.127"
     }
 
     buildTypes {

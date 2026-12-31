@@ -5,6 +5,7 @@ const Engine = (() => {
   const ceil = Math.ceil;
   const VIGOR = {
     'default':     { rate: 0,  crit: 10, label: '默认' },
+    'skill_mp':    { rate: 0,  crit: 10, label: '技能气势' },
     'mid':         { rate: 0,  crit: 10, label: '无气势' },
     'high':        { rate: 10, crit: 20, label: '强势' },
     'max':         { rate: 20, crit: 20, label: '超强势' },
@@ -85,7 +86,7 @@ const Engine = (() => {
     const pb = (o.noPowerBoost ? 0 : powerBoostPct(wtraits, lv));
     /* o.powerAdd: 从效果文本解析的「POWER越为提升(最高X%)」; 若同一效果已作为 POWER 特质(pb>0)计入, 则不再叠加(曾重复计算: 8,280→11,592 而非 9,936) */
     const _add = (pb > 0 ? 0 : (o.powerAdd || 0));
-    const _pbAll = pb + _add;
+    const _pbAll = pb + _add + (o.powerPctAdd || 0);
     const power = Math.floor(weaponPower(w, lv) * (1 + _pbAll / 100));
     const vg = VIGOR[o.vigor || 'default'];
     const cdmg = o.crit ? critDmgPct(wtraits, lv) + (o.critDmgAdd || 0) : 0;   // 武器/机体/驾驶员39: 暴击时增伤区加算

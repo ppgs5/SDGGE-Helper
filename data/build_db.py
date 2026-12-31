@@ -1787,3 +1787,8 @@ if __name__ == '__main__':
         fix_tags_series.main()
     except Exception as _e:
         print('fix_tags_series warn:', _e)
+    try:
+        import import_weapon_fx_traits
+        import_weapon_fx_traits.main(apply=True)
+    except Exception as _e:
+        print('import_weapon_fx_traits warn:', _e)
